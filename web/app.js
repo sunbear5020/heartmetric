@@ -748,7 +748,7 @@
     const book = XLSX.read(data, { type: 'array', cellDates: true });
     return (book.SheetNames || []).map((sheetName) => ({
       name: sheetName,
-      raw: XLSX.utils.sheet_to_json(book.Sheets[sheetName], { header: 1, raw: true, defval: null, blankrows: false }),
+      raw: XLSX.utils.sheet_to_json(book.Sheets[sheetName], { header: 1, raw: true, defval: null, blankrows: true }),
     })).filter((sheet) => sheet.raw.length);
   }
 
