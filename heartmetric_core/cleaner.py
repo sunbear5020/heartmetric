@@ -239,10 +239,13 @@ def clean(
             f"{len(gaps)} coverage gap(s) of {gap_hours:g} h or more; comparisons across a gap are reported, not corrected"
         )
 
+    # Only columns that were actually recorded get a missing share: a column that
+    # is absent from the file (pnn50 without an RRI file, pm10 on a station that
+    # does not report it) is "not measured", which is a different fact.
     missing_pct = {
         column: round(float(working[column].isna().mean() * 100), 1)
         for column in METRIC_COLUMNS
-        if column in working.columns
+        if column in working.columns and working[column].notna().any()
     }
 
     conditions = (

@@ -904,6 +904,9 @@
     const missing = {};
     METRIC_COLUMNS.forEach((key) => {
       if (!rows.length) return;
+      // Only a column that was recorded at least once has a missing share; a
+      // column absent from the file (pnn50 without RRI) is "not measured".
+      if (!rows.some((r) => Number.isFinite(r[key]))) return;
       missing[key] = Math.round(rows.filter((r) => !Number.isFinite(r[key])).length / rows.length * 1000) / 10;
     });
 
