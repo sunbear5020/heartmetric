@@ -27,7 +27,7 @@ python -m heartmetric_core --demo -o report.xlsx
 | 표준 테이블 | 19열 | **`pnn50` 추가(20열)** — RRI 집계가 cleaner·비교표·혼합모형까지 같은 경로로 흐름 |
 | 내보내기 | schema `0.4.0`, 13시트 | **schema `0.5.0`**, **`RRISummary` 시트**(epoch별 간격 수·제거·HRV), README에 RRI 규칙, Markdown `2.1 R-R 간격 원시값 → HRV` 절 |
 | 워크벤치 | 혼합효과모형 패널 | **브라우저 내 엑셀 파싱(SheetJS 로컬 벤더)** + **RRI → HRV 패널**(단위·아티팩트·epoch 표), **워치 RRI 데모·샘플 .xlsx/.csv 내려받기** |
-| 검증 | 140 | **170** pytest + `tests/web_smoke.py` — **같은 RRI 엑셀 파일로 Python ↔ JS 수치 일치** 확인 |
+| 검증 | 140 | **171** pytest + `tests/web_smoke.py` — **같은 RRI 엑셀 파일로 Python ↔ JS 수치 일치** 확인 |
 
 ### RRI 정의 (rri.py)
 
