@@ -153,7 +153,7 @@ python -m heartmetric_core -i cohort.csv --paired --paired-by subject -o cohort.
 ### CLI — 야간 웨어러블 + 아침 커프 (v0.3)
 
 ```bash
-# 오우라 야간 집계(03:00)와 아침 커프(07:10)를 직전 14시간 창으로 결합
+# 야간 집계(03:00에 놓인 밤 평균)와 아침 커프(07:10)를 직전 14시간 창으로 결합
 python -m heartmetric_core \
   -i examples/streams/morning_cuff.csv \
   -i examples/streams/night_wearable.csv \

@@ -3784,7 +3784,7 @@
           overnightLookbackHours: OVERNIGHT_LOOKBACK_HOURS,
           morningWindow: MORNING_WINDOW,
         });
-        modeLabel = `야간(Oura)→아침 커프로 (직전 ${OVERNIGHT_LOOKBACK_HOURS}시간)`;
+        modeLabel = `야간 집계→아침 커프로 (직전 ${OVERNIGHT_LOOKBACK_HOURS}시간)`;
       } else {
         const tolerance = Number(choice) || 0;
         aligned = alignStreams(streams, tolerance, 'tolerance');
