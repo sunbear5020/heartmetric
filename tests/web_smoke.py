@@ -353,7 +353,7 @@ def verify(result: dict) -> list[str]:
     check("row z centred", abs(result["mixedRowZ"]["mean"]) < 1e-9, str(result["mixedRowZ"]))
 
     refused = result["mixedRefused"]
-    check("one row per subject refused", refused["available"] is False and "one row" in str(refused["reason"]), str(refused))
+    check("one row per subject refused", refused["available"] is False and "1행" in str(refused["reason"]), str(refused))
 
     ui_mixed = result["uiMixedCohort"]
     check("UI cohort mixed", ui_mixed["available"] and ui_mixed["models"] == 10 and ui_mixed["primary"] == "sbp ~ condition", str(ui_mixed))

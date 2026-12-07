@@ -1235,7 +1235,7 @@
     const index = new Map();
     groups.forEach((g) => { if (!index.has(g)) { index.set(g, labels.length); labels.push(g); } });
     const k = labels.length;
-    if (n <= p || k < 2) return { converged: false, reason: `needs more than ${p} rows and 2+ subjects` };
+    if (n <= p || k < 2) return { converged: false, reason: `행이 ${p}개 이하이거나 피험자가 2명 미만입니다` };
     const m = new Array(k).fill(0);
     const groupIndex = groups.map((g) => index.get(g));
     groupIndex.forEach((g) => { m[g] += 1; });
@@ -1301,13 +1301,13 @@
       const value = comp.ok ? comp.criterion : Infinity;
       if (value < bestValue) { bestValue = value; best = i; }
     });
-    if (best < 0) return { converged: false, reason: 'singular design' };
+    if (best < 0) return { converged: false, reason: '설계행렬이 특이합니다' };
     const low = grid[Math.max(0, best - 1)];
     const high = grid[Math.min(grid.length - 1, best + 1)];
     const objective = (value) => { const comp = components(value); return comp.ok ? comp.criterion : Infinity; };
     const logLambda = goldenMinimize(objective, low, high <= low ? low + 1e-6 : high);
     const final = components(logLambda);
-    if (!final.ok) return { converged: false, reason: 'REML optimum could not be evaluated' };
+    if (!final.ok) return { converged: false, reason: 'REML 최적점을 계산하지 못했습니다' };
     const se = final.cov.map((row, i) => Math.sqrt(Math.max(row[i], 0)));
     const fitted = X.map((row) => row.reduce((sum, xij, a) => sum + xij * final.beta[a], 0));
     const meanFitted = mean(fitted);
@@ -1344,7 +1344,7 @@
     const usable = rows.filter((row) => Number.isFinite(row[outcome])
       && row[predictor] !== null && row[predictor] !== undefined && String(row[predictor]).trim() !== ''
       && row[SUBJECT] !== null && row[SUBJECT] !== undefined && String(row[SUBJECT]).trim() !== '');
-    if (!usable.length) return { outcome, predictor, available: false, reason: 'no complete rows' };
+    if (!usable.length) return { outcome, predictor, available: false, reason: '완전한 행이 없습니다' };
     const numeric = usable.map((row) => Number(row[predictor]));
     const allNumeric = numeric.every((value) => Number.isFinite(value));
     const uniqueNumeric = new Set(numeric.map((value) => value.toFixed(12)));
@@ -1356,14 +1356,14 @@
     let levels = [];
     let reference = null;
     if (isContinuous) {
-      if (uniqueNumeric.size < 2) return { outcome, predictor, available: false, type: 'continuous', reason: 'predictor has no variation' };
+      if (uniqueNumeric.size < 2) return { outcome, predictor, available: false, type: 'continuous', reason: '예측변수에 변화가 없습니다' };
       X = usable.map((row, i) => [1, numeric[i]]);
       names = ['(Intercept)', predictor];
     } else {
       const counts = new Map();
       usable.forEach((row) => { const key = String(row[predictor]); counts.set(key, (counts.get(key) || 0) + 1); });
       levels = [...counts.keys()].sort();
-      if (levels.length < 2) return { outcome, predictor, available: false, type: 'factor', reason: 'predictor has fewer than two levels' };
+      if (levels.length < 2) return { outcome, predictor, available: false, type: 'factor', reason: '예측변수의 수준이 두 개 미만입니다' };
       reference = options.reference && levels.includes(options.reference)
         ? options.reference
         : (levels.includes('urban') ? 'urban' : levels[levels.length - 1]);
@@ -1373,12 +1373,12 @@
     }
     const subjectCounts = new Map();
     groups.forEach((g) => subjectCounts.set(g, (subjectCounts.get(g) || 0) + 1));
-    if (subjectCounts.size < 2) return { outcome, predictor, available: false, reason: 'fewer than 2 subjects — a between-subject variance cannot be estimated' };
+    if (subjectCounts.size < 2) return { outcome, predictor, available: false, reason: '피험자가 2명 미만이라 사람 사이 분산을 추정할 수 없습니다' };
     if (![...subjectCounts.values()].some((count) => count >= 2)) {
-      return { outcome, predictor, available: false, reason: 'every subject contributes one row — random intercept is not identifiable (use OLS)' };
+      return { outcome, predictor, available: false, reason: '피험자마다 1행뿐이라 랜덤 절편을 식별할 수 없습니다(OLS를 쓰세요)' };
     }
     const fit = fitRandomIntercept(y, X, groups);
-    if (!fit.converged) return { outcome, predictor, available: false, reason: fit.reason || 'did not converge' };
+    if (!fit.converged) return { outcome, predictor, available: false, reason: fit.reason || '수렴하지 않았습니다' };
     const terms = names.map((name, i) => mixedTerm(name, fit.beta[i], fit.se[i]));
     let subjectsInBoth = null;
     if (!isContinuous) {
@@ -1413,12 +1413,12 @@
       notes: [],
     };
     if (!rows.length || !rows.some((row) => row[SUBJECT] !== undefined && row[SUBJECT] !== null && String(row[SUBJECT]).trim() !== '')) {
-      return { ...base, reason: 'no subject_id column — repeated measures cannot be separated' };
+      return { ...base, reason: 'subject_id 열이 없어 반복 측정을 분리할 수 없습니다' };
     }
     const subjects = new Set(rows.map((row) => String(row[SUBJECT])).filter((value) => value.trim() !== ''));
     base.n_obs = rows.length;
     base.n_subjects = subjects.size;
-    if (subjects.size < 2) return { ...base, reason: `fewer than 2 subjects (n=${subjects.size})` };
+    if (subjects.size < 2) return { ...base, reason: `피험자가 ${subjects.size}명뿐입니다` };
     const models = [];
     const skipped = {};
     const add = (outcome, predictor, reference) => {
@@ -1432,12 +1432,12 @@
         if (rows.some((row) => Number.isFinite(row[outcome]))) add(outcome, 'condition', options.reference);
       });
     } else {
-      skipped['* ~ condition'] = 'fewer than two condition levels';
+      skipped['* ~ condition'] = '조건 수준이 두 개 미만입니다';
     }
     MIXED_PAIRS.forEach(([predictor, outcome]) => {
       if (rows.some((row) => Number.isFinite(row[outcome]))) add(outcome, predictor);
     });
-    if (!models.length) return { ...base, skipped, reason: 'no model could be identified' };
+    if (!models.length) return { ...base, skipped, reason: '적합할 수 있는 모형이 없습니다' };
     const primaryModel = models.find((model) => model.outcome === 'sbp' && model.predictor === 'condition') || models[0];
     return {
       ...base,
@@ -1486,8 +1486,8 @@
       const r = sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : NaN;
       entries.push({ subject_id: subject, n: group.length, slope, r: Number.isFinite(r) ? r : null, mean_outcome: my, mean_predictor: mx });
     });
-    if (!entries.length) return { available: false, outcome, predictor, subjects: [], summary: {}, reason: `no subject has ${minN}+ complete pairs with predictor variation` };
-    if (entries.length < 2) return { available: false, outcome, predictor, subjects: [], summary: {}, reason: 'fewer than 2 subjects — a cross-subject sensitivity view needs someone to compare against' };
+    if (!entries.length) return { available: false, outcome, predictor, subjects: [], summary: {}, reason: `예측변수 변화가 있는 완전한 쌍이 ${minN}개 이상인 피험자가 없습니다` };
+    if (entries.length < 2) return { available: false, outcome, predictor, subjects: [], summary: {}, reason: '피험자가 2명 미만이라 사람 사이 민감도를 비교할 수 없습니다' };
     const slopes = entries.map((entry) => entry.slope).sort((a, b) => a - b);
     const mid = Math.floor(slopes.length / 2);
     const median = slopes.length % 2 ? slopes[mid] : (slopes[mid - 1] + slopes[mid]) / 2;
@@ -1514,11 +1514,11 @@
 
   function withinSubject(rows, metrics, baseline = 'urban') {
     const base = { available: false, baseline, metrics: [], subjects: [], summary: {} };
-    if (!rows.length) return { ...base, reason: 'no rows' };
+    if (!rows.length) return { ...base, reason: '행이 없습니다' };
     const subjects = new Set(rows.map((row) => String(row[SUBJECT] || '')).filter((value) => value.trim() !== ''));
-    if (subjects.size < 2) return { ...base, reason: 'fewer than 2 subjects — within-subject standardization has nothing to remove' };
+    if (subjects.size < 2) return { ...base, reason: '피험자가 2명 미만이라 피험자 내 표준화가 제거할 것이 없습니다' };
     const used = metrics.filter((metric) => rows.some((row) => Number.isFinite(row[metric])));
-    if (!used.length) return { ...base, reason: 'none of the requested metrics are present' };
+    if (!used.length) return { ...base, reason: '요청한 지표가 데이터에 없습니다' };
     const conditions = [...new Set(rows.map((row) => row.condition).filter((value) => value !== undefined && value !== null))].sort();
     const grouped = new Map();
     rows.forEach((row) => {
