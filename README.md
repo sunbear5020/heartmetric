@@ -108,7 +108,8 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[api,dev]"      # 엔진 + FastAPI + 테스트
 ```
 
-의존성은 `numpy` · `pandas` · `openpyxl`(xlsx) · `xlrd`(xls)뿐입니다(통계 함수는 자체 구현, SciPy 불필요).
+의존성은 `numpy` · `pandas` · `openpyxl`(xlsx)뿐입니다(통계 함수는 자체 구현, SciPy 불필요).
+`.xls`(Excel 97–2003)까지 읽으려면 `pip install -e ".[xls]"`로 `xlrd`를 더합니다.
 
 ## 3. 빠른 시작
 

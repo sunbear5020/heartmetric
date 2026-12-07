@@ -46,8 +46,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# .xls (Excel 97–2003) needs xlrd; .xlsx/.xlsm use openpyxl from the core dependencies.
+xls = ["xlrd>=2.0"]
 api = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.9"]
-dev = ["pytest>=8.0", "httpx>=0.27"]
+dev = ["pytest>=8.0", "httpx>=0.27", "xlrd>=2.0", "xlwt>=1.3"]
 
 [project.urls]
 Homepage = "https://sunbear5020.github.io/heartmetric/"
