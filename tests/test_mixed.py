@@ -194,14 +194,19 @@ def test_subject_slopes_recover_known_lines(cohort):
 def test_subject_slopes_need_three_points():
     frame = pd.DataFrame(
         {
-            "subject_id": ["A", "A", "A", "B", "B"],
-            "env_load": [0.1, 0.2, 0.3, 0.1, 0.2],
-            "sbp": [120.0, 122.0, 124.0, 130.0, 131.0],
+            "subject_id": ["A", "A", "A", "B", "B", "C", "C", "C"],
+            "env_load": [0.1, 0.2, 0.3, 0.1, 0.2, 0.2, 0.4, 0.6],
+            "sbp": [120.0, 122.0, 124.0, 130.0, 131.0, 128.0, 130.0, 132.0],
         }
     )
     block = mixed.subject_slopes(frame, "sbp", "env_load", min_n=3)
-    assert [row["subject_id"] for row in block["subjects"]] == ["A"]
-    assert block["summary"]["n_subjects"] == 1
+    # B has only two points and is left out; A and C carry the view.
+    assert sorted(row["subject_id"] for row in block["subjects"]) == ["A", "C"]
+    assert block["summary"]["n_subjects"] == 2
+    # One qualifying person is not a cross-subject view.
+    single = mixed.subject_slopes(frame[frame["subject_id"] != "C"], "sbp", "env_load", min_n=3)
+    assert single["available"] is False
+    assert "2 subjects" in single["reason"]
 
 
 def test_bundle_carries_the_v04_blocks(bundle):

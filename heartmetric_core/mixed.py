@@ -696,6 +696,9 @@ def subject_slopes(
     if not rows:
         empty["reason"] = f"no subject has {min_n}+ complete pairs with predictor variation"
         return empty
+    if len(rows) < 2:
+        empty["reason"] = "fewer than 2 subjects with enough observations — a cross-subject sensitivity view needs someone to compare against"
+        return empty
     slopes = np.array([row["slope"] for row in rows], dtype=float)
     median = float(np.median(slopes))
     for row in rows:
