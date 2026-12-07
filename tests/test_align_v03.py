@@ -212,7 +212,7 @@ def test_timeline_gap_map_is_json_safe_and_does_not_invent_values():
 def test_pipeline_bundle_carries_the_gap_map():
     streams = _streams()
     bundle = pipeline.analyze_streams(streams, mode="overnight_morning")
-    assert bundle["meta"]["schema_version"] == "0.4.0"
+    assert bundle["meta"]["schema_version"] == "0.5.0"
     assert bundle["alignment"]["mode"] == "overnight_morning"
     gap = bundle["timeline_gap_map"]
     assert gap["summary"]["cells"] == 15

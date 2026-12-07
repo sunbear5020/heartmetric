@@ -1,5 +1,5 @@
 /* =============================================================================
-   HEARTMETRIC — browser workbench · v0.4.0
+   HEARTMETRIC — browser workbench · v0.5.0
    Clean-room, MIT · FEI · HEL Lab, Gyeongsang National University
    -----------------------------------------------------------------------------
    Everything here runs locally in the browser. No network calls, no uploads.
@@ -7,6 +7,9 @@
    numbers from the same file and the same tolerance:
 
      loader   → parseDelimited / mapHeaders / standardize / parseTime
+                / parseWorkbook (SheetJS: .xlsx · .xlsm · .xls)
+     rri      → findRriColumn / detectRriUnit / filterRriArtifacts / rriMetrics
+                / aggregateRri (beats → 5-minute epochs → RMSSD · SDNN · pNN50 · HR)
      cleaner  → cleanRows
      metrics  → addDerived / environmentalLoad / dipping / hrvRecovery / stressIndex
      align    → alignStreams (greedy nearest match, daily aggregation,
@@ -15,15 +18,15 @@
      stats    → welch / pairedT / cohensDz / permutationP / signTest / subjectPairs
                 + benjaminiHochberg / holmBonferroni (one family per table)
      corr     → pearson / spearman / olsRegression
-     export   → buildBundle (schema 0.4.0) / markdownReport / cleaned CSV
+     export   → buildBundle (schema 0.5.0) / markdownReport / cleaned CSV
 
    The demonstration series is generated in this file (100 % synthetic).
    ========================================================================== */
 (() => {
   'use strict';
 
-  const VERSION = '0.4.0';
-  const SCHEMA_VERSION = '0.4.0';
+  const VERSION = '0.5.0';
+  const SCHEMA_VERSION = '0.5.0';
   const NIGHT = { start: 22, end: 6 };
   const OVERNIGHT_LOOKBACK_HOURS = 14;
   const MORNING_WINDOW = [5, 12];
@@ -113,7 +116,7 @@
   /* ---------------------------------------------------------------- schema */
   const SUBJECT = 'subject_id';
   const METRIC_COLUMNS = [
-    'sbp', 'dbp', 'hr', 'rmssd', 'sdnn', 'temp_c', 'humidity_pct',
+    'sbp', 'dbp', 'hr', 'rmssd', 'sdnn', 'pnn50', 'temp_c', 'humidity_pct',
     'pm25', 'pm10', 'green_index', 'forest', 'steps',
   ];
   const STANDARD_COLUMNS = ['timestamp', SUBJECT, 'source', 'condition', ...METRIC_COLUMNS, 'activity', 'flags', 'notes'];
@@ -139,6 +142,8 @@
     rmssd: ['rmssd', 'rmssd ms', 'rmssdms', 'hrv', 'hrv ms', 'hrvms', 'average hrv', 'averagehrv', 'hrv rmssd',
       '심박변이도', '에이치알브이'],
     sdnn: ['sdnn', 'sdnn ms', 'sdnnms', 'hrv sdnn', '심박변이도sdnn'],
+    pnn50: ['pnn50', 'pnn 50', 'pnn50 pct', 'pnn50 percent', 'pnni50', 'nn50 pct', 'nn50 percent',
+      'nn50', 'pnn50%', '심박변이도pnn50'],
     temp_c: ['temp', 'temperature', 'temp c', 'tempc', 'air temp', 'airtemperature', 'ambient temperature',
       '기온', '온도'],
     humidity_pct: ['humidity', 'rh', 'relative humidity', 'humidity pct', '습도'],
@@ -165,6 +170,7 @@
     hkquantitytypeidentifierheartratevariabilityrmssd: 'rmssd',
     heartratevariabilitysdnn: 'sdnn', sdnn: 'sdnn',
     hkquantitytypeidentifierheartratevariabilitysdnn: 'sdnn',
+    pnn50: 'pnn50', pnni50: 'pnn50', nn50: 'pnn50',
     stepcount: 'steps', steps: 'steps', hkquantitytypeidentifierstepcount: 'steps',
   };
 
@@ -205,13 +211,13 @@
   }
 
   const PHYSIO_RANGES = {
-    sbp: [60, 260], dbp: [30, 160], hr: [25, 220], rmssd: [1, 300], sdnn: [1, 400],
+    sbp: [60, 260], dbp: [30, 160], hr: [25, 220], rmssd: [1, 300], sdnn: [1, 400], pnn50: [0, 100],
     temp_c: [-40, 55], humidity_pct: [0, 100], pm25: [0, 1000], pm10: [0, 1500],
     green_index: [0, 1], forest: [0, 1], steps: [0, 100000],
   };
 
   const METRIC_LABELS = {
-    sbp: 'SBP', dbp: 'DBP', map: 'MAP', pp: '맥압', hr: 'HR', rmssd: 'RMSSD', sdnn: 'SDNN',
+    sbp: 'SBP', dbp: 'DBP', map: 'MAP', pp: '맥압', hr: 'HR', rmssd: 'RMSSD', sdnn: 'SDNN', pnn50: 'pNN50',
     pm25: 'PM2.5', pm10: 'PM10', temp_c: '기온', green_index: '녹지', humidity_pct: '습도',
     env_load: '환경부하', forest: '산림', steps: '걸음',
   };
@@ -427,6 +433,11 @@
     }
     const { headers, rows: records } = parseDelimited(text);
     if (!headers.length) throw new Error('빈 파일이거나 구분자를 찾지 못했습니다');
+    if (rriColumnOf(headers)) {
+      const loaded = loadRriTable(records, headers, name);
+      loaded.warnings = warnings.concat(loaded.warnings || []);
+      return loaded;
+    }
     const { mapping, unmapped } = mapHeaders(headers);
     const pivot = pivotLong(records, headers);
     let rows;
@@ -445,6 +456,366 @@
     });
     applyUnits(rows, warnings);
     return { rows: finalizeRows(rows, warnings), mapping, unmapped, warnings, source: 'csv' };
+  }
+
+  /* ------------------------------------------------------ R-R interval (RRI) */
+  // Beat-to-beat intervals (Apple Watch export, Samsung Health / Galaxy Watch,
+  // Polar H10, Garmin, Movesense, Kubios) — the raw material for time-domain HRV.
+  // Every rule here mirrors heartmetric_core/rri.py; web_smoke.py checks that the
+  // two engines produce the same numbers from the same file.
+  const RRI_ALIASES = [
+    'rri', 'rri ms', 'rri_ms', 'r-r', 'rr', 'rr ms', 'rr_ms', 'rr interval', 'rr_interval',
+    'rr intervals', 'rr_intervals', 'rr interval ms', 'rrinterval', 'rri interval',
+    'ibi', 'ibi ms', 'ibi_ms', 'inter beat interval', 'interbeatinterval',
+    'nn', 'nn ms', 'nn_ms', 'nni', 'nni ms', 'nni_ms', 'nn interval', 'nn_interval',
+    'beat interval', 'beat_interval', 'rr sec', 'rr_sec', 'rri sec', 'rrisec',
+    'rr time', 'rrtime', 'interval', 'interval ms',
+    '알알간격', '심박간격', '박동간격', '알알', 'rri값',
+  ];
+  const RRI_ALIAS_KEYS = new Set(RRI_ALIASES.map(normKey));
+  const RRI_SCREEN = { min: 300, max: 2000, change: 0.20 };
+  const RRI_DEFAULT = { epochSeconds: 300, minIntervals: 20, sessionGapSeconds: 5 };
+  const RRI_RELATIVE_BASE = new Date(2000, 0, 1, 0, 0, 0);
+
+  const rriColumnOf = (headers) => headers.find((header) => RRI_ALIAS_KEYS.has(normKey(header))) || null;
+
+  const RRI_GROUPS = [
+    ['session_id', ['session', 'session id', 'sessionid', 'record', 'recording', 'recording id', 'segment id', 'set', '시행', '세션']],
+    ['activity', ['activity', 'activity type', 'posture', 'state', '활동', '활동유형', '자세']],
+    ['condition', ['condition', 'group', 'phase', 'protocol', '환경', '조건', '구간', '그룹']],
+    ['subject_id', ['subject id', 'subject', 'participant', 'participant id', 'person id', 'user id', '피험자', '피험자id', '대상자', '참가자']],
+  ];
+
+  function rriGroupHeaders(headers) {
+    const found = {};
+    RRI_GROUPS.forEach(([canonical, aliases]) => {
+      const wanted = new Set(aliases.map(normKey));
+      const hit = headers.find((header) => wanted.has(normKey(header)));
+      if (hit) found[canonical] = hit;
+    });
+    return found;
+  }
+
+  function detectRriUnit(values) {
+    const finite = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+    if (!finite.length) return { scale: 1, unit: 'ms', median: NaN };
+    const middle = Math.floor(finite.length / 2);
+    const median = finite.length % 2
+      ? finite[middle]
+      : (finite[middle - 1] + finite[middle]) / 2;
+    return median < 10
+      ? { scale: 1000, unit: 's', median }
+      : { scale: 1, unit: 'ms', median };
+  }
+
+  function filterRriArtifacts(values, options) {
+    const { min, max, change } = { ...RRI_SCREEN, ...(options || {}) };
+    const keep = new Array(values.length).fill(false);
+    const kept = [];
+    let outOfRange = 0;
+    let jump = 0;
+    let previous = null;
+    values.forEach((value, index) => {
+      if (!Number.isFinite(value) || value < min || value > max) { outOfRange += 1; return; }
+      if (previous !== null && Math.abs(value - previous) / previous > change) { jump += 1; return; }
+      kept.push(value);
+      keep[index] = true;
+      previous = value;
+    });
+    const removed = outOfRange + jump;
+    return {
+      values: kept, keep, outOfRange, jump, removed,
+      artifactPct: values.length ? Math.round((removed / values.length) * 10000) / 100 : 0,
+    };
+  }
+
+  function rriMetrics(values, keepMask) {
+    const original = values.map((value) => (Number.isFinite(value) ? value : NaN));
+    const mark = keepMask || original.map(() => true);
+    const kept = original.filter((value, index) => mark[index] && Number.isFinite(value));
+    const result = {
+      nIntervals: kept.length, nUsed: kept.length, rmssd: null, sdnn: null,
+      pnn50: null, meanHr: null, meanNn: null, nDifferences: 0,
+    };
+    if (!kept.length) return result;
+    const meanNn = mean(kept);
+    result.meanNn = meanNn;
+    result.meanHr = meanNn > 0 ? 60000 / meanNn : null;
+    if (kept.length > 2) result.sdnn = sd(kept);
+    const diffs = [];
+    for (let i = 1; i < original.length; i += 1) {
+      if (mark[i] && mark[i - 1] && Number.isFinite(original[i]) && Number.isFinite(original[i - 1])) {
+        diffs.push(original[i] - original[i - 1]);
+      }
+    }
+    if (diffs.length) {
+      result.rmssd = Math.sqrt(mean(diffs.map((value) => value * value)));
+      result.pnn50 = (diffs.filter((value) => Math.abs(value) > 50).length / diffs.length) * 100;
+      result.nDifferences = diffs.length;
+    }
+    return result;
+  }
+
+  function splitRriEpochs(times, epochSeconds, sessionGapSeconds) {
+    if (!times.length) return [];
+    const epochMs = epochSeconds * 1000;
+    const gapMs = sessionGapSeconds * 1000;
+    const epochs = [];
+    let start = times[0];
+    let previous = times[0];
+    let positions = [0];
+    for (let i = 1; i < times.length; i += 1) {
+      const stamp = times[i];
+      if (stamp - start >= epochMs || stamp - previous > gapMs) {
+        epochs.push({ start, positions });
+        start = stamp;
+        positions = [];
+      }
+      positions.push(i);
+      previous = stamp;
+    }
+    epochs.push({ start, positions });
+    return epochs;
+  }
+
+  function aggregateRri(items, options) {
+    const { epochSeconds, minIntervals, sessionGapSeconds, source, rriColumn, timeBase } = {
+      ...RRI_DEFAULT, source: 'rri', rriColumn: 'RRI', ...(options || {}),
+    };
+    const warnings = [];
+    const usable = items.filter((item) => Number.isFinite(item.value) && item.timestamp instanceof Date);
+    if (!usable.length) {
+      return {
+        rows: [], mapping: {}, unmapped: [], warnings: ['RRI 값과 시각을 가진 행이 없습니다.'],
+        source, rri: { available: false, rri_column: rriColumn, intervals: 0, epochs_kept: 0, warnings: ['no usable row'] },
+      };
+    }
+    const detected = detectRriUnit(usable.map((item) => item.value));
+    if (detected.unit === 's') {
+      warnings.push(`RRI 중앙값 ${detected.median.toFixed(3)} < 10 → 초 단위로 보고 ms로 변환했습니다 (×1000)`);
+    } else {
+      warnings.push(`RRI를 ms로 읽었습니다 (중앙값 ${detected.median.toFixed(1)} ms)`);
+    }
+    const scale = detected.scale;
+
+    const keys = ['subject_id', 'condition', 'session', 'activity'];
+    const buckets = new Map();
+    usable.forEach((item) => {
+      const key = keys.map((name) => (item[name] === null || item[name] === undefined ? '' : String(item[name]))).join('|');
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(item);
+    });
+
+    let intervals = 0;
+    let intervalsUsed = 0;
+    let artifacts = 0;
+    let skipped = 0;
+    let epochIndex = 0;
+    const rows = [];
+    const epochs = [];
+
+    [...buckets.values()]
+      .sort((a, b) => a[0].timestamp - b[0].timestamp)
+      .forEach((group) => {
+        const sorted = group.slice().sort((a, b) => a.timestamp - b.timestamp);
+        const times = sorted.map((item) => item.timestamp);
+        const values = sorted.map((item) => item.value * scale);
+        splitRriEpochs(times, epochSeconds, sessionGapSeconds).forEach((epoch) => {
+          const block = epoch.positions.map((position) => values[position]);
+          intervals += block.length;
+          const cleaned = filterRriArtifacts(block);
+          const metrics = rriMetrics(block, cleaned.keep);
+          artifacts += cleaned.removed;
+          if (metrics.nUsed < minIntervals) { skipped += 1; return; }
+          intervalsUsed += metrics.nUsed;
+          const first = sorted[epoch.positions[0]];
+          const index = epochIndex;
+          epochIndex += 1;
+          const notes = `RRI epoch ${Math.round(epochSeconds)}s · intervals ${block.length} → `
+            + `${metrics.nUsed} kept · artifacts ${cleaned.removed} (${cleaned.artifactPct}%)`;
+          rows.push({
+            timestamp: epoch.start,
+            subject_id: first.subject_id || null,
+            source,
+            condition: first.condition || null,
+            hr: Number.isFinite(metrics.meanHr) ? round(metrics.meanHr, 2) : NaN,
+            rmssd: Number.isFinite(metrics.rmssd) ? round(metrics.rmssd, 2) : NaN,
+            sdnn: Number.isFinite(metrics.sdnn) ? round(metrics.sdnn, 2) : NaN,
+            pnn50: Number.isFinite(metrics.pnn50) ? round(metrics.pnn50, 2) : NaN,
+            activity: first.activity || null,
+            flags: 'rri:epoch',
+            notes,
+          });
+          epochs.push({
+            timestamp: fmtStamp(epoch.start),
+            subject_id: first.subject_id || null,
+            condition: first.condition || null,
+            session_id: first.session || null,
+            epoch: index,
+            n_intervals: block.length,
+            n_used: metrics.nUsed,
+            artifacts: cleaned.removed,
+            artifact_pct: cleaned.artifactPct,
+            rmssd: Number.isFinite(metrics.rmssd) ? round(metrics.rmssd, 2) : null,
+            sdnn: Number.isFinite(metrics.sdnn) ? round(metrics.sdnn, 2) : null,
+            pnn50: Number.isFinite(metrics.pnn50) ? round(metrics.pnn50, 2) : null,
+            mean_hr: Number.isFinite(metrics.meanHr) ? round(metrics.meanHr, 2) : null,
+          });
+        });
+      });
+
+    if (skipped) warnings.push(`${skipped}개 epoch는 유효 간격이 ${minIntervals}개 미만이라 제외했습니다`);
+    if (!rows.length) warnings.push('최소 간격 수를 채운 epoch가 없어 HRV 행을 만들지 못했습니다');
+    const summary = {
+      available: rows.length > 0,
+      rri_column: rriColumn,
+      unit: detected.unit,
+      unit_scale: scale,
+      time_base: timeBase || 'timestamp',
+      epoch_seconds: epochSeconds,
+      min_intervals: minIntervals,
+      session_gap_seconds: sessionGapSeconds,
+      intervals,
+      intervals_used: intervalsUsed,
+      artifacts,
+      artifact_pct: intervals ? Math.round((artifacts / intervals) * 10000) / 100 : 0,
+      epochs: epochs.length + skipped,
+      epochs_kept: epochs.length,
+      epochs_skipped: skipped,
+      warnings,
+      rows: epochs,
+    };
+    return {
+      rows, warnings, source,
+      mapping: { [rriColumn]: 'rri' },
+      rri: summary,
+      epochSeconds, minIntervals,
+    };
+  }
+
+  function loadRriTable(records, headers, name) {
+    const column = rriColumnOf(headers);
+    const groups = rriGroupHeaders(headers);
+    const timeHeader = headers.find((header) => canonicalColumn(header) === 'timestamp') || null;
+    const warnings = [];
+    const items = records.map((record) => ({
+      value: num(record[column]),
+      subject_id: groups.subject_id ? normalizeSubject(record[groups.subject_id]) : null,
+      condition: groups.condition ? normalizeCondition(record[groups.condition]) : null,
+      session: groups.session_id ? String(record[groups.session_id] || '').trim() || null : null,
+      activity: groups.activity ? String(record[groups.activity] || '').trim() || null : null,
+      timestamp: timeHeader ? parseTime(record[timeHeader]) : null,
+    }));
+
+    let timeBase = 'timestamp';
+    if (!timeHeader || items.every((item) => !item.timestamp)) {
+      timeBase = 'relative';
+      let elapsed = 0;
+      items.forEach((item) => {
+        item.timestamp = new Date(RRI_RELATIVE_BASE.getTime() + elapsed * 1000);
+        elapsed += (Number.isFinite(item.value) ? item.value : 0) / 1000;
+      });
+      warnings.push(
+        `파싱 가능한 시각 열이 없어 RRI 누적합으로 상대 시간축을 만들었습니다 `
+        + `(기준 ${fmtStamp(RRI_RELATIVE_BASE)}, epoch 300초)`,
+      );
+    }
+
+    const result = aggregateRri(items, {
+      source: groups.subject_id || groups.condition ? 'rri' : 'watch_rri',
+      rriColumn: column,
+      timeBase,
+    });
+    const mapping = { [column]: 'rri' };
+    Object.entries(groups).forEach(([canonical, header]) => { mapping[header] = canonical; });
+    if (timeHeader) mapping[timeHeader] = 'timestamp';
+    return {
+      rows: result.rows,
+      mapping,
+      unmapped: headers.filter((header) => !mapping[header] && !Object.values(groups).includes(header)),
+      warnings: warnings.concat(result.warnings),
+      source: name && /galaxy|samsung/i.test(name) ? 'galaxy_watch' : 'apple_watch',
+      rri: result.rri,
+    };
+  }
+
+  /* ------------------------------------------------------------ Excel input */
+  function workbookSheets(buffer) {
+    if (typeof XLSX === 'undefined') {
+      throw new Error('엑셀 파서(SheetJS)를 불러오지 못했습니다. 파일을 CSV로 저장해 주세요.');
+    }
+    const data = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
+    const book = XLSX.read(data, { type: 'array', cellDates: true });
+    return (book.SheetNames || []).map((sheetName) => ({
+      name: sheetName,
+      raw: XLSX.utils.sheet_to_json(book.Sheets[sheetName], { header: 1, raw: true, defval: null, blankrows: false }),
+    })).filter((sheet) => sheet.raw.length);
+  }
+
+  function sheetTable(raw) {
+    let bestRow = 0;
+    let bestScore = 0;
+    raw.slice(0, 30).forEach((row, index) => {
+      const cells = row.filter((cell) => cell !== null && cell !== undefined && String(cell).trim() !== '');
+      if (cells.length < 2) return;
+      const score = cells.filter((cell) => canonicalColumn(cell) || rriColumnOf([cell])).length;
+      if (score > bestScore) { bestRow = index; bestScore = score; }
+    });
+    const headers = (raw[bestRow] || []).map((cell, index) => {
+      const text = cell === null || cell === undefined ? '' : String(cell).trim();
+      return !text || text.toLowerCase() === 'nan' ? `col${index + 1}` : text;
+    });
+    const counts = {};
+    const unique = headers.map((header) => {
+      if (counts[header] !== undefined) { counts[header] += 1; return `${header}_${counts[header]}`; }
+      counts[header] = 0;
+      return header;
+    });
+    const records = raw.slice(bestRow + 1)
+      .filter((row) => row.some((cell) => cell !== null && cell !== undefined && String(cell).trim() !== ''))
+      .map((row) => {
+        const object = {};
+        unique.forEach((header, index) => {
+          const cell = row[index];
+          object[header] = cell === undefined || cell === null ? '' : cell;
+        });
+        return object;
+      });
+    return { headers: unique, records, headerRow: bestRow };
+  }
+
+  function parseWorkbook(buffer, name) {
+    const sheets = workbookSheets(buffer).map((sheet) => ({ ...sheet, table: sheetTable(sheet.raw) }));
+    if (!sheets.length) throw new Error('워크북에서 읽을 수 있는 시트를 찾지 못했습니다');
+    const withRri = sheets.find((sheet) => rriColumnOf(sheet.table.headers));
+    const withKnown = sheets.find((sheet) => sheet.table.headers.some((header) => canonicalColumn(header)));
+    const chosen = withRri || withKnown || sheets[0];
+    const warnings = [];
+    if (chosen.table.headerRow > 0) {
+      warnings.push(`시트 '${chosen.name}': 머리글을 ${chosen.table.headerRow + 1}행에서 찾았습니다 (위 메타데이터 행은 건너뜀)`);
+    }
+    const { headers, records } = chosen.table;
+    if (!records.length) throw new Error(`시트 '${chosen.name}'에 데이터 행이 없습니다`);
+    let loaded;
+    if (rriColumnOf(headers)) {
+      loaded = loadRriTable(records, headers, name || chosen.name);
+    } else {
+      const { mapping, unmapped } = mapHeaders(headers);
+      const pivot = pivotLong(records, headers);
+      const rows = pivot ? pivot.rows : records.map((record) => standardize(record, mapping));
+      rows.forEach((row) => {
+        row.source = row.source || 'excel';
+        row.flags = row.flags || null;
+      });
+      applyUnits(rows, warnings);
+      loaded = { rows: finalizeRows(rows, warnings), mapping, unmapped, warnings, source: 'excel' };
+      if (!Object.keys(mapping).length) throw new Error('시트의 열 이름을 하나도 해석하지 못했습니다');
+    }
+    loaded.warnings = warnings.concat(loaded.warnings || []);
+    loaded.format = `excel(${chosen.name})`;
+    loaded.sheet = chosen.name;
+    loaded.sheets = sheets.map((sheet) => sheet.name);
+    return loaded;
   }
 
   /* --------------------------------------------------------------- cleaning */
@@ -2515,6 +2886,9 @@
     nakagawa: 'Nakagawa, S. & Schielzeth, H. (2013). A general and simple method for obtaining R² from GLMMs. Methods Ecol. Evol. 4(2):133–142. DOI 10.1111/j.2041-210x.2012.00261.x',
     lme4: 'Bates, D., Mächler, M., Bolker, B. & Walker, S. (2015). Fitting linear mixed-effects models using lme4. J. Stat. Softw. 67(1):1–48. DOI 10.18637/jss.v067.i01',
     dipping: 'Ambulatory BP convention — normal 10–20 %, non-dipper 0–10 %, reverse < 0 %, extreme > 20 %',
+    taskForce: 'Task Force of the ESC and NASPE (1996). Heart rate variability: standards of measurement, physiological interpretation, and clinical use. Circulation 93(5):1043–1065',
+    shaffer: 'Shaffer, F. & Ginsberg, J. P. (2017). An Overview of Heart Rate Variability Metrics and Norms. Front. Public Health 5:258. DOI 10.3389/fpubh.2017.00258',
+    rriScreen: 'R-R screening convention — 300–2000 ms window, successive change > 20 % treated as an artifact candidate. A cleaning convention, not a diagnosis',
   };
 
   const METHODOLOGY = [
@@ -2523,6 +2897,15 @@
     { key: 'hr', label: '심박수 (HR)', unit: 'bpm', kind: 'measured', formula: null, boundary: '기기별 평균 구간이 다릅니다(야간 평균·안정 심박·순간 심박).' },
     { key: 'rmssd', label: 'HRV — RMSSD', unit: 'ms', kind: 'measured', formula: null, boundary: 'Oura는 RMSSD, Apple Health는 SDNN을 보고합니다. 서로 변환하지 않습니다.' },
     { key: 'sdnn', label: 'HRV — SDNN', unit: 'ms', kind: 'measured', formula: null, boundary: 'RMSSD와 다른 양이며 기록 구간도 다릅니다. 대체하지 않습니다.' },
+    { key: 'pnn50', label: 'HRV — pNN50', unit: '%', kind: 'measured', formula: null, boundary: '기기가 보고한 pNN50과 RRI에서 계산한 값은 정제 규칙·구간이 다를 수 있습니다. 50 ms 문턱에 민감합니다.' },
+    { key: 'rri', label: 'R-R 간격 원시값 (RRI / IBI)', unit: 'ms (초 단위면 ×1000)', kind: 'measured', formula: null, boundary: '박동 간격 원시값입니다. 앱의 HRV 요약(예: Apple 건강의 SDNN)과 다른 층위이며, 원시 파일이 있을 때만 여기서 지표를 계산합니다.' },
+    { key: 'rri_unit', label: 'RRI 단위 자동 감지', unit: 's → ms', kind: 'derived', formula: 'median(RRI) < 10 → 초로 보고 ×1000, 그 외 ms', boundary: '중앙값 하나로 정하는 규칙입니다. 감지된 단위와 배율은 경고에 기록됩니다.' },
+    { key: 'rri_artifact_filter', label: 'RRI 아티팩트 정제', unit: 'ms · %', kind: 'derived', formula: '<300 ms · >2000 ms 제거 · 직전 유지 간격 대비 >20% 변화 제외 · artifact_pct 기록', boundary: '제거된 간격은 연속 차분에 쓰지 않아 인위적 큰 차이를 만들지 않습니다. 제거 비율이 높은 epoch는 신호 품질 경고입니다.' },
+    { key: 'rmssd_from_rri', label: 'HRV — RMSSD (RRI 산출)', unit: 'ms', kind: 'derived', formula: '√(mean(ΔNN²)) — 인접하게 유지된 NN 차분만 사용', boundary: '박동 원시값에서만 계산됩니다. 간격이 적은 epoch는 건너뜁니다.' },
+    { key: 'sdnn_from_rri', label: 'HRV — SDNN (RRI 산출)', unit: 'ms', kind: 'derived', formula: '표준편차(NN), ddof = 1', boundary: 'SDNN은 구간 길이에 따라 커지므로 epoch 길이가 다른 값과 비교하지 않습니다.' },
+    { key: 'pnn50_from_rri', label: 'HRV — pNN50 (RRI 산출)', unit: '%', kind: 'derived', formula: '|ΔNN| > 50 ms 비율 × 100', boundary: '아티팩트가 남아 있으면 크게 흔들립니다. 제거 비율과 함께 읽으세요.' },
+    { key: 'hr_from_rri', label: '평균 심박수 (RRI 산출)', unit: 'bpm', kind: 'derived', formula: '60000 / mean(NN)', boundary: '간격 평균의 역수입니다. 워치의 순간·안정 심박과는 다른 평균입니다.' },
+    { key: 'rri_epoch', label: 'RRI epoch 집계', unit: 'epoch (기본 300초)', kind: 'derived', formula: '첫 박동에서 300초 경과 또는 5초 이상 박동 없음 → 새 epoch; 유효 간격 20개 미만 epoch는 제외', boundary: '집계 창은 우리가 고른 값입니다. 수면·운동을 나누려면 같은 파일을 다른 epoch로 다시 집계해 비교하세요.' },
     { key: 'pm25', label: '초미세먼지 (PM2.5)', unit: 'µg/m³', kind: 'measured', formula: null, boundary: '측정소 값은 개인 흡입량이 아닙니다.' },
     { key: 'temp_c', label: '기온', unit: '°C', kind: 'measured', formula: null, boundary: '측정 지점의 대표값이며 개인 노출과 다를 수 있습니다.' },
     { key: 'green_index', label: '녹지지수', unit: '0–1', kind: 'measured', formula: null, boundary: '0–100 스케일은 자동으로 1/100 합니다.' },
@@ -2571,6 +2954,7 @@
     corrY: 'sbp',
     hrvMetric: 'rmssd',
     tolerance: '30',
+    rri: null,
   };
 
   /* --------------------------------------------------------------- rendering */
@@ -2583,6 +2967,7 @@
     renderCharts();
     renderGapMap();
     renderMixed();
+    renderRri();
     renderMethodology();
     const disabled = !state.rows.length;
     ['exportCsv', 'exportJson', 'exportMd'].forEach((id) => { const el = $(id); if (el) el.disabled = disabled; });
@@ -2785,6 +3170,62 @@
         ${rows}
       </div>`;
     }).join('');
+  }
+
+  /* ------------------------------------------------------------- RRI panel */
+  function rriTone(summary) {
+    if (!summary || !summary.available) return { text: '대기', kind: 'idle' };
+    if (!summary.epochs_kept) return { text: '간격 부족', kind: 'warn' };
+    if (summary.artifact_pct >= 10) return { text: '정제 필요', kind: 'warn' };
+    return { text: `${summary.epochs_kept} epoch`, kind: 'good' };
+  }
+
+  function renderRri() {
+    const summary = state.rri;
+    const status = $('rriStatus');
+    const kpis = $('rriKpis');
+    const note = $('rriNote');
+    const body = $('rriTable') && $('rriTable').querySelector('tbody');
+    if (!status || !kpis || !note || !body) return;
+    const tone = rriTone(summary);
+    status.textContent = tone.text;
+    status.className = `status-pill ${tone.kind === 'good' ? 'ok' : tone.kind === 'warn' ? 'warn' : ''}`.trim();
+    if (!summary) {
+      kpis.innerHTML = '';
+      note.textContent = 'Apple Watch 비트-투-비트(.xlsx/.csv)나 Galaxy Watch·Polar H10·Garmin·Kubios의 RRI 파일을 올리면 '
+        + '박동 간격에서 RMSSD · SDNN · pNN50 · 평균 심박을 직접 계산합니다.';
+      body.innerHTML = '<tr><td colspan="9" class="muted">아직 RRI 파일이 없습니다.</td></tr>';
+      return;
+    }
+    const unitText = summary.unit === 's' ? '초 → ms (×1000)' : 'ms';
+    const tiles = [
+      ['단위 자동 감지', unitText, summary.rri_column || '—'],
+      ['간격 수 (사용/전체)', `${fmt(summary.intervals_used, 0)} / ${fmt(summary.intervals, 0)}`, `epoch ${Math.round(summary.epoch_seconds)}초`],
+      ['아티팩트 제거', `${fmt(summary.artifact_pct, 2)}%`, `${fmt(summary.artifacts, 0)}개 · 300–2000 ms · >20%`],
+      ['epoch (유지/전체)', `${fmt(summary.epochs_kept, 0)} / ${fmt(summary.epochs, 0)}`, `최소 ${summary.min_intervals}간격`],
+      ['평균 RMSSD', fmt(mean((summary.rows || []).map((row) => row.rmssd).filter(Number.isFinite)), 1), 'ms'],
+      ['평균 pNN50', fmt(mean((summary.rows || []).map((row) => row.pnn50).filter(Number.isFinite)), 2), '%'],
+    ];
+    kpis.innerHTML = tiles.map(([label, value, unit]) => `
+      <div class="mixed-kpi"><span class="mixed-kpi-label">${escapeHtml(label)}</span>
+      <span class="mixed-kpi-value">${escapeHtml(String(value))}</span>
+      <span class="mixed-kpi-note">${escapeHtml(String(unit))}</span></div>`).join('');
+    note.textContent = (summary.warnings || []).join(' · ') || 'RRI에서 계산한 값입니다.';
+    if (!summary.rows || !summary.rows.length) {
+      body.innerHTML = '<tr><td colspan="9" class="muted">최소 간격 수를 채운 epoch가 없습니다.</td></tr>';
+      return;
+    }
+    body.innerHTML = summary.rows.map((row) => `<tr>
+      <td>${escapeHtml(row.timestamp)}</td>
+      <td>${escapeHtml(row.subject_id || '—')}</td>
+      <td>${escapeHtml(row.condition || '—')}</td>
+      <td>${escapeHtml(String(row.n_intervals))} → ${escapeHtml(String(row.n_used))}</td>
+      <td>${escapeHtml(String(row.artifacts))} (${fmt(row.artifact_pct, 2)}%)</td>
+      <td>${fmt(row.rmssd, 1)}</td>
+      <td>${fmt(row.sdnn, 1)}</td>
+      <td>${fmt(row.pnn50, 2)}</td>
+      <td>${fmt(row.mean_hr, 1)}</td>
+    </tr>`).join('');
   }
 
   function renderQc() {
@@ -3265,6 +3706,7 @@
     state.warnings = [...(loaded.warnings || []), ...(cleaned.qc.warnings || [])];
     state.source = loaded.source;
     state.fileName = fileName;
+    state.rri = loaded.rri || (loaded.format && loaded.rri ? loaded.rri : null) || null;
 
     if (!state.rows.some((r) => Number.isFinite(r.rmssd)) && state.rows.some((r) => Number.isFinite(r.sdnn))) {
       state.hrvMetric = 'sdnn';
@@ -3279,6 +3721,7 @@
     populateSelectors();
     renderAll();
     renderAlignment();
+    renderRri();
   }
 
   function adoptLoaded(loaded, fileName) {
@@ -3299,8 +3742,11 @@
     if (!incoming.length) return;
     for (const file of incoming) {
       try {
-        const text = await file.text();
-        const loaded = loadText(text, file.name);
+        const isSheet = /\.(xlsx|xlsm|xls)$/i.test(file.name || '')
+          || /spreadsheet|ms-excel/i.test(file.type || '');
+        const loaded = isSheet
+          ? parseWorkbook(await file.arrayBuffer(), file.name)
+          : loadText(await file.text(), file.name);
         state.files.push({ name: file.name, loaded });
       } catch (error) {
         console.error(error);
@@ -3382,6 +3828,93 @@
     toast('코호트 데모 6인 · 3개 스트림을 ±30분으로 결합했습니다');
   }
 
+  /* ------------------------------------------------- watch / RRI demo input */
+  function generateWatchRecords(days) {
+    const rng = makeRng(20260506);
+    const plan = [
+      ['2026-05-06', 7, 10, 'forest', 1010, 22],
+      ['2026-05-06', 16, 40, 'urban', 868, 18],
+      ['2026-05-07', 7, 8, 'forest', 1024, 24],
+      ['2026-05-07', 16, 38, 'urban', 872, 20],
+    ].slice(0, days || 4);
+    const rows = [];
+    plan.forEach(([day, hour, minute, condition, center, spread], planIndex) => {
+      const start = new Date(`${day}T00:00:00`);
+      start.setHours(hour, minute, 0, 0);
+      let elapsed = 0;
+      let previous = center;
+      for (let index = 0; index < 260; index += 1) {
+        let value;
+        if (index === 47 + planIndex * 3) value = 250; // a dropped beat (out of range)
+        else if (index === 133 + planIndex * 5) value = 1450; // an ectopic step (>20 %)
+        else {
+          previous = center + 0.6 * (previous - center) + rng.normal(0, spread);
+          value = Math.min(1150, Math.max(650, previous));
+        }
+        const stamp = new Date(start.getTime() + elapsed * 1000);
+        rows.push({
+          timestamp: `${fmtDate(stamp)} ${pad(stamp.getHours())}:${pad(stamp.getMinutes())}:${pad(stamp.getSeconds())}`,
+          subject_id: 'S-01',
+          condition,
+          'RRI (ms)': Math.round(value * 100) / 100,
+        });
+        elapsed += value / 1000;
+      }
+    });
+    return rows;
+  }
+
+  const RRI_SAMPLE_HEADERS = ['timestamp', 'subject_id', 'condition', 'RRI (ms)'];
+
+  function loadWatchDemo() {
+    const records = generateWatchRecords(4);
+    const loaded = loadRriTable(records, RRI_SAMPLE_HEADERS, 'apple_watch_rri.xlsx');
+    state.files = [];
+    renderFiles();
+    adoptLoaded(loaded, 'apple_watch_rri (beat-to-beat)');
+    toast(`워치 RRI 데모 · ${loaded.rri.epochs_kept} epoch · 간격 ${loaded.rri.intervals}개에서 HRV를 계산했습니다`);
+  }
+
+  function downloadRriSampleCsv() {
+    const records = generateWatchRecords(4);
+    const escape = (value) => (/[",\n]/.test(String(value)) ? `"${String(value).replace(/"/g, '""')}"` : String(value));
+    const lines = [RRI_SAMPLE_HEADERS.join(',')];
+    records.forEach((record) => lines.push(RRI_SAMPLE_HEADERS.map((header) => escape(record[header])).join(',')));
+    download('heartmetric_watch_rri_sample.csv', '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
+    toast('RRI 샘플 CSV를 내려받았습니다. 그대로 다시 올려 확인해 보세요');
+  }
+
+  function downloadRriSampleXlsx() {
+    if (typeof XLSX === 'undefined') { toast('엑셀 생성기를 불러오지 못했습니다'); return; }
+    const records = generateWatchRecords(4);
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([
+      ['HEARTMETRIC sample — Apple Watch beat-to-beat export (synthetic)'],
+      ['All values are generated for testing; no person was measured.'],
+    ]), 'Readme');
+    const rows = [RRI_SAMPLE_HEADERS].concat(
+      records.map((record) => RRI_SAMPLE_HEADERS.map((header) => record[header])),
+    );
+    // Title and device line above the real header, as a device export writes it.
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['Apple Watch — Heart Rate Variability (beat-to-beat sample)'],
+      ['Subject: S-01 · Device: Apple Watch Series 9 · Timezone: Asia/Seoul'],
+      [],
+    ].concat(rows));
+    XLSX.utils.book_append_sheet(book, sheet, 'Beat to Beat');
+    const payload = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([payload], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'heartmetric_watch_rri_sample.xlsx';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast('RRI 샘플 엑셀(.xlsx)을 내려받았습니다. 다시 올려 엑셀 경로를 확인해 보세요');
+  }
+
   function loadOvernightDemo() {
     const rows = generateDemo(14, 123, '2026-05-06', 'S-01', false);
     const minuteOf = (date) => date.getHours() * 60 + date.getMinutes();
@@ -3438,6 +3971,7 @@
     state.warnings = [];
     state.alignment = null;
     state.gapMap = null;
+    state.rri = null;
     state.fileName = '—';
     $('fileMeta').textContent = '아직 불러온 파일이 없습니다.';
     $('qcStatus').textContent = '대기';
@@ -3560,6 +4094,7 @@
           method: mixedBlock.method,
         },
         timeline_gap_map: state.gapMap ? state.gapMap.summary : undefined,
+        rri: state.rri ? { ...state.rri, rows: undefined } : undefined,
         alignment: state.alignment || undefined,
         input: { file: state.fileName, source: state.source, streams: state.files.map((f) => f.name) },
         disclaimer: 'Research summary of the submitted series; not a medical diagnosis. The hardware boundary stands: a cuff measure is the only blood-pressure source and Oura reports no mmHg BP.',
@@ -3649,6 +4184,7 @@
       subject_slopes: slopes,
       within_subject: within,
       timeline_gap_map: state.gapMap || undefined,
+      rri: state.rri || undefined,
       correlations: correlations.map((row) => ({
         x: row.x, y: row.y, n: row.n,
         pearson_r: round(row.r, 3),
@@ -3710,7 +4246,7 @@
     if (!state.rows.length) return;
     const bundle = buildBundle();
     download(`heartmetric_bundle_${fmtDate(new Date())}.json`, JSON.stringify(bundle, null, 2), 'application/json');
-    toast('분석 번들(JSON, schema 0.4.0 · 혼합효과모형 · 갭 맵 · BH-FDR)을 내려받았습니다');
+    toast('분석 번들(JSON, schema 0.5.0 · RRI 집계 · 혼합효과모형 · 갭 맵 · BH-FDR)을 내려받았습니다');
   }
 
   function mdCell(value, digits = 2) {
@@ -3765,6 +4301,24 @@
     if (summary.stress_index.available) lines.push(`| 환경 스트레스 지수 | ${mdCell(summary.stress_index.index, 1)} (${summary.stress_index.band}) | 0–100 | exploratory |`);
     lines.push(`| 평균 PM2.5 | ${mdCell(summary.pm25, 1)} | µg/m³ | measured |`);
     lines.push(`| 평균 기온 | ${mdCell(summary.temp_c, 1)} | °C | measured |`);
+    lines.push('');
+    if (bundle.rri && bundle.rri.available) {
+      lines.push('');
+      lines.push('### 2.1 R-R 간격 원시값 → HRV');
+      lines.push('');
+      lines.push(`RRI 열 \`${bundle.rri.rri_column}\` · 단위 ${bundle.rri.unit === 's' ? '초 → ms (×1000)' : 'ms'} · `
+        + `epoch ${Math.round(bundle.rri.epoch_seconds)}초 · 간격 ${bundle.rri.intervals_used}/${bundle.rri.intervals} 사용 · `
+        + `아티팩트 ${bundle.rri.artifacts} (${bundle.rri.artifact_pct}%) · 시간축 ${bundle.rri.time_base === 'relative' ? '상대(누적합)' : '타임스탬프'}`);
+      lines.push('');
+      lines.push('| 시각 | 조건 | 간격 (사용/전체) | 제거 | RMSSD | SDNN | pNN50 | 평균 HR |');
+      lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |');
+      (bundle.rri.rows || []).forEach((row) => {
+        lines.push(`| ${row.timestamp} | ${row.condition || '—'} | ${row.n_used}/${row.n_intervals} | ${row.artifacts} (${row.artifact_pct}%) | `
+          + `${mdCell(row.rmssd, 1)} | ${mdCell(row.sdnn, 1)} | ${mdCell(row.pnn50, 2)} | ${mdCell(row.mean_hr, 1)} |`);
+      });
+      lines.push('');
+      lines.push('간격 정의는 Task Force ESC/NASPE (1996)와 Shaffer & Ginsberg (2017)를 따릅니다. 아티팩트 제거 규칙(300–2000 ms, >20% 변화)은 정제 관례이며 진단이 아닙니다.');
+    }
     lines.push('');
     lines.push('## 3. 조건별 비교');
     lines.push('');
@@ -3925,6 +4479,9 @@
       input.value = '';
     });
 
+    $('watchBtn').addEventListener('click', loadWatchDemo);
+    $('rriSampleXlsx').addEventListener('click', downloadRriSampleXlsx);
+    $('rriSampleCsv').addEventListener('click', downloadRriSampleCsv);
     $('demoBtn').addEventListener('click', loadDemo);
     $('cohortBtn').addEventListener('click', loadCohortDemo);
     $('nightBtn').addEventListener('click', loadOvernightDemo);
@@ -3976,6 +4533,19 @@
     schemaVersion: SCHEMA_VERSION,
     state,
     loadText,
+    parseWorkbook,
+    loadRriTable,
+    aggregateRri,
+    rriMetrics,
+    filterRriArtifacts,
+    detectRriUnit,
+    rriColumnOf,
+    splitRriEpochs,
+    loadWatchDemo,
+    generateWatchRecords,
+    downloadRriSampleXlsx,
+    downloadRriSampleCsv,
+    renderRri,
     cleanRows,
     alignStreams,
     buildTimelineGapMap,

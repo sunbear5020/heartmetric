@@ -22,14 +22,14 @@ def overnight_bundle():
 
 
 def test_schema_version_is_030(bundle):
-    assert SCHEMA_VERSION == "0.4.0"
-    assert bundle["meta"]["schema_version"] == "0.4.0"
+    assert SCHEMA_VERSION == "0.5.0"
+    assert bundle["meta"]["schema_version"] == "0.5.0"
 
 
 def test_json_bundle_carries_gap_map_and_multiple_comparison(bundle, tmp_path):
     path = exporter.to_json(bundle, tmp_path / "bundle.json")
     payload = json.loads(open(path, encoding="utf-8").read())
-    assert payload["meta"]["schema_version"] == "0.4.0"
+    assert payload["meta"]["schema_version"] == "0.5.0"
     gap = payload["timeline_gap_map"]
     assert gap["summary"]["cells"] == len(gap["cells"])
     assert gap["summary"]["streams"] == 3

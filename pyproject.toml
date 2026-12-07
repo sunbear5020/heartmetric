@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heartmetric"
-version = "0.4.0"
-description = "HEARTMETRIC — Environmental Cardiovascular Response Platform: clean-room alignment and analysis of cuff blood pressure, wearable HR/HRV and environmental exposure."
+version = "0.5.0"
+description = "HEARTMETRIC — Environmental Cardiovascular Response Platform: clean-room R-R interval / HRV, cuff blood pressure and environmental exposure analysis (Excel xlsx/xls, CSV, JSON) for watch-centred studies."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
@@ -15,6 +15,11 @@ authors = [
 keywords = [
   "blood pressure",
   "heart rate variability",
+  "RRI",
+  "r-r interval",
+  "pNN50",
+  "Apple Watch",
+  "Galaxy Watch",
   "forest healing",
   "environmental exposure",
   "digital health",

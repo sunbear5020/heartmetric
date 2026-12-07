@@ -21,7 +21,7 @@ import pandas as pd
 from .schema import STANDARD_COLUMNS
 
 LICENSE_LINE = "MIT License · Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National University"
-SCHEMA_VERSION_FALLBACK = "0.4.0"
+SCHEMA_VERSION_FALLBACK = "0.5.0"
 
 
 def _frame_from_records(records: Any, columns: list[str] | None = None) -> pd.DataFrame:
@@ -172,6 +172,34 @@ def subject_slopes_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def rri_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
+    """Per-epoch R-R interval audit: intervals in, kept, artifacts, HRV."""
+    block = bundle.get("rri") or (bundle.get("meta") or {}).get("rri")
+    if not isinstance(block, dict):
+        return pd.DataFrame()
+    rows = block.get("rows") or []
+    if not rows:
+        return pd.DataFrame()
+    return _frame_from_records(
+        rows,
+        [
+            "timestamp",
+            "subject_id",
+            "condition",
+            "session_id",
+            "epoch",
+            "n_intervals",
+            "n_used",
+            "artifacts",
+            "artifact_pct",
+            "rmssd",
+            "sdnn",
+            "pnn50",
+            "mean_hr",
+        ],
+    )
+
+
 def bundle_frames(bundle: Mapping[str, Any]) -> Dict[str, pd.DataFrame]:
     """Turn an analysis bundle into the sheet set used by both exporters."""
     summary = bundle.get("summary") or {}
@@ -194,6 +222,7 @@ def bundle_frames(bundle: Mapping[str, Any]) -> Dict[str, pd.DataFrame]:
         "Conditions": _frame_from_records(bundle.get("conditions")),
         "Exposure": _frame_from_records(bundle.get("exposure")),
         "Comparison": _frame_from_records(bundle.get("comparison")),
+        "RRISummary": rri_frame(bundle),
         "MixedEffects": mixed_effects_frame(bundle),
         "SubjectSlopes": subject_slopes_frame(bundle),
         "Daily": _frame_from_records(bundle.get("daily")),
@@ -224,9 +253,15 @@ def _readme_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
         (
             "Sheets",
             "Summary · Quality · Alignment · GapMap · Conditions · Exposure · Comparison · "
-            "MixedEffects · SubjectSlopes · Daily · Correlations · Methodology · Readings",
+            "RRISummary · MixedEffects · SubjectSlopes · Daily · Correlations · Methodology · Readings",
         ),
         ("Indices", "MAP = DBP + (SBP−DBP)/3 · PP = SBP−DBP · Dipping = (day−night)/day × 100"),
+        (
+            "R-R intervals",
+            "A beat-to-beat (RRI) file is aggregated into epochs: the unit comes from the median "
+            "(<10 → seconds, ×1000), 300–2000 ms and >20 % successive-change artifacts are removed, "
+            "then RMSSD · SDNN · pNN50 · mean HR = 60000/mean(NN) are computed per epoch — see RRISummary",
+        ),
         ("", "HRV recovery = night RMSSD / day RMSSD × 100 (baseline named in the Summary sheet)"),
         ("", "Stress index: 0.30 BP load + 0.25 HRV suppression + 0.20 PM2.5 + 0.15 thermal + 0.10 HR load"),
         ("", "Environmental load (row): mean of PM2.5/35 · |temp−22|/15 · (1−green), each clamped to 0–1"),
@@ -283,7 +318,7 @@ def _readme_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
             "Disclaimer",
             "These are research descriptors of the submitted time series, not a diagnosis. "
             "A cuff measurement and a clinician remain the reference. HEARTMETRIC is not "
-            "affiliated with Oura Health Oy or Apple Inc.",
+            "affiliated with Apple Inc., Samsung Electronics, Oura Health Oy or any device maker.",
         ),
         ("Contact", "bkim5020@gnu.ac.kr"),
     ]
@@ -302,7 +337,8 @@ def to_excel(
     frames = bundle_frames(bundle)
     order = sheet_order or [
         "Summary", "Quality", "Alignment", "GapMap", "Conditions", "Exposure", "Comparison",
-        "MixedEffects", "SubjectSlopes", "Daily", "Correlations", "Methodology", "Readings",
+        "RRISummary", "MixedEffects", "SubjectSlopes", "Daily", "Correlations", "Methodology",
+        "Readings",
     ]
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:

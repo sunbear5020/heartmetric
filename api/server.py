@@ -5,7 +5,7 @@
 Endpoints
     GET  /api/health   service and version information
     GET  /api/sample   the bundled synthetic 14-day series (urban vs forest)
-    POST /api/analyze  analyse uploaded CSV/JSON/XML or posted records
+    POST /api/analyze  analyse uploaded xlsx/xls/CSV/JSON/XML or posted records
     POST /api/export   same input, returns .xlsx / .csv / .json as a download
 
 The browser workbench runs without this server; the API exists for scripts,
@@ -72,6 +72,9 @@ async def health() -> Dict[str, Any]:
             "nakagawa_r2",
             "within_subject_z",
             "subject_slopes",
+            "rri_hrv",
+            "excel_input",
+            "pnn50",
         ],
     }
 

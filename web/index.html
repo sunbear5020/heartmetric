@@ -3,30 +3,30 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HEARTMETRIC v0.4 — Environmental Cardiovascular Response Platform · FEI · HEL Lab</title>
-<meta name="description" content="HEARTMETRIC v0.4는 커프 혈압(Apple Health)·웨어러블 심박/HRV(Oura·Apple Watch)·환경 노출(기온·PM2.5·녹지)을 시간 허용 오차나 야간→아침 프리셋으로 결합하고, 같은 사람의 반복 측정을 독립으로 세지 않도록 랜덤 절편 혼합효과모형(REML)·ICC·Nakagawa R²·피험자별 민감도 기울기·피험자 내 Z-score를 계산하는 연구용 오픈소스 워크벤치입니다. 100% 브라우저 실행, MIT License, FEI · HEL Lab.">
-<meta name="keywords" content="HEARTMETRIC, 혈압, HRV, 심박변이도, 산림치유, 도시숲, 환경노출, 시계열 결합, 대응표본, 오픈소스, 경상국립대학교, FEI HEL">
+<title>HEARTMETRIC v0.5 — Watch-centred Environmental Cardiovascular Response Platform · FEI · HEL Lab</title>
+<meta name="description" content="HEARTMETRIC v0.5는 Apple Watch·Galaxy Watch의 박동 간격(RRI) 원시 데이터와 엑셀(.xlsx/.xls) 파일을 브라우저에서 직접 읽어 5분 epoch별 RMSSD·SDNN·pNN50·평균 심박을 계산하고, 커프 혈압(Apple Health·CSV·Excel)과 환경 노출(기온·PM2.5·녹지)을 시간 허용 오차나 야간→아침 프리셋으로 결합합니다. 반복 측정은 랜덤 절편 혼합효과모형(REML)·ICC·Nakagawa R²로 분석합니다. 100% 브라우저 실행, MIT License, FEI · HEL Lab.">
+<meta name="keywords" content="HEARTMETRIC, RRI, RR 간격, IBI, HRV, 심박변이도, pNN50, RMSSD, SDNN, Apple Watch, Galaxy Watch, Polar H10, 엑셀, xlsx, 혈압, 산림치유, 도시숲, 환경노출, 오픈소스, 경상국립대학교, FEI HEL">
 <meta name="theme-color" content="#FAF9F5">
 <meta property="og:type" content="website">
-<meta property="og:title" content="HEARTMETRIC v0.4 — Where a pulse meets a place">
-<meta property="og:description" content="Cuff blood pressure × wearable HRV × environmental exposure, aligned by tolerance or the overnight→morning preset, with a random-intercept mixed model, ICC, Nakagawa R², per-subject sensitivity slopes, BH-FDR control and a date × stream gap map. Clean-room MIT research workbench, 100% in-browser.">
+<meta property="og:title" content="HEARTMETRIC v0.5 — Watch-centred: R-R intervals in, HRV out">
+<meta property="og:description" content="Apple Watch and Galaxy Watch beat-to-beat R-R intervals (xlsx/xls/csv) become per-epoch RMSSD · SDNN · pNN50 · mean HR in the browser, then join cuff blood pressure and environmental exposure by time tolerance, with a random-intercept mixed model, ICC and Nakagawa R². Clean-room MIT research workbench, 100% in-browser.">
 <meta property="og:url" content="https://sunbear5020.github.io/heartmetric/">
 <meta property="og:site_name" content="HEARTMETRIC · FEI · HEL Lab">
 <link rel="canonical" href="https://sunbear5020.github.io/heartmetric/">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141413'/%3E%3Cpath d='M6 17h4.2l2.1-5.4 3.1 10.2 2.4-6.1 1.7 2.6H26' fill='none' stroke='%23FAF9F5' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='26' cy='18.3' r='2.2' fill='%23D97757'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css?v=12">
+<link rel="stylesheet" href="styles.css?v=13">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "HEARTMETRIC",
   "alternateName": "Environmental Cardiovascular Response Platform",
-  "softwareVersion": "0.4.0",
+  "softwareVersion": "0.5.0",
   "applicationCategory": "HealthApplication",
   "operatingSystem": "Web browser",
   "url": "https://sunbear5020.github.io/heartmetric/",
   "license": "https://opensource.org/licenses/MIT",
-  "description": "Clean-room MIT research workbench that aligns cuff blood pressure, wearable heart rate variability and environmental exposure and fits random-intercept mixed models with ICC and per-subject sensitivity.",
+  "description": "Clean-room MIT research workbench that turns watch beat-to-beat R-R intervals (xlsx/xls/csv) into RMSSD, SDNN and pNN50 per epoch, aligns cuff blood pressure and environmental exposure, and fits random-intercept mixed models with ICC.",
   "author": {
     "@type": "Organization",
     "name": "FEI · HEL Lab, Gyeongsang National University",
@@ -58,12 +58,13 @@
       <a href="#summary">요약</a>
       <a href="#compare">비교</a>
       <a href="#charts">차트</a>
+      <a href="#rri">RRI</a>
       <a href="#mixed">혼합모형</a>
       <a href="#methodology">지표</a>
       <a href="#python">Python</a>
       <a href="#license">라이선스</a>
     </nav>
-    <span class="header-pill"><b>MIT</b> · v0.4.0</span>
+    <span class="header-pill"><b>MIT</b> · v0.5.0</span>
   </div>
 </header>
 
@@ -72,18 +73,19 @@
   <!-- hero ------------------------------------------------------------- -->
   <section class="hero">
     <div class="wrap">
-      <div class="eyebrow">Clean-room · vendor-neutral · open source · v0.4</div>
+      <div class="eyebrow">Clean-room · watch-first · open source · v0.5</div>
       <h1>심박과 숲을,<br><em>하나의 표</em>로.</h1>
       <p class="lead">
-        커프 혈압계의 <b>SBP / DBP</b>, 링·워치의 <b>심박과 HRV</b>,
-        그리고 걷던 곳의 <b class="nowrap">기온 · PM2.5 · 녹지</b>를
-        <b>시간 허용 오차</b>로 결합합니다. 도시 가로와 산림치유 조건의 심혈관 반응을
-        같은 정의로 계산하고, 같은 사람의 두 조건은 <b>대응표본</b>으로 비교합니다.
-        파일은 <b>브라우저 안에서만</b> 처리되며 어디에도 전송되지 않습니다.
+        <b>Apple Watch · Galaxy Watch</b>가 남긴 <b>박동 간격(RRI)</b>과 워치·체스트 스트랩의
+        <b>HRV</b>, 커프 혈압계의 <b>SBP / DBP</b>, 걷던 곳의 <b class="nowrap">기온 · PM2.5 · 녹지</b>를
+        한 자리에서 다룹니다. <b>엑셀(.xlsx · .xls)</b> 파일을 그대로 올리면 박동 간격에서
+        <b>RMSSD · SDNN · pNN50 · 평균 심박</b>을 epoch별로 계산하고, 도시 가로와 산림치유 조건의
+        반응을 <b>대응표본</b>으로 비교합니다. 파일은 <b>브라우저 안에서만</b> 처리되며 어디에도 전송되지 않습니다.
       </p>
       <div class="hero-badges">
         <span class="badge"><span class="dot"></span>100% 브라우저 실행 · 서버 불필요</span>
-        <span class="badge plain">다중 스트림 결합 · 허용 오차 선택</span>
+        <span class="badge plain">RRI 엑셀 · 워치 비트-투-비트</span>
+        <span class="badge plain">5분 epoch · RMSSD · SDNN · pNN50</span>
         <span class="badge plain">대응표본 · d_z · 순열검정</span>
         <span class="badge plain">랜덤 절편 LMM · ICC · R²</span>
         <span class="badge plain">클린룸 MIT 라이선스</span>
@@ -91,10 +93,11 @@
       <div class="boundary">
         <span class="boundary-tag">경계</span>
         <p>
-          <b>Oura Ring은 mmHg 혈압을 제공하지 않습니다.</b> Oura API v2에 혈압 엔드포인트가 없어
-          HEARTMETRIC은 <b>커프 측정만을 혈압의 근거</b>로 삼고, 링·워치는 심박·HRV를 담당합니다.
-          Apple Health는 HRV를 SDNN으로, Oura는 RMSSD로 보고하므로 둘을 서로 변환하지 않고
-          어느 쪽이 있는지 표시합니다. 결합은 값을 옮기는 일이 아니라 <b>열을 시간축에 나란히 놓는 일</b>입니다.
+          <b>혈압의 1차 근거는 커프 측정입니다.</b> Apple Health 기본 내보내기는 HRV를 <b>SDNN</b>으로
+          기록하므로, <b>RMSSD · SDNN · pNN50</b>은 <b>박동 간격(RRI) 원시 파일</b>이 있을 때만 직접 계산합니다.
+          Galaxy Watch의 혈압은 <b>커프 혈압계 보정(calibration)</b>이 있어야 표시되는 값이므로,
+          보정된 워치 BP는 커프 측정과 <b>구분해</b> 표기합니다. Oura Ring은 선택적 레거시 입력으로만 남깁니다.
+          결합은 값을 옮기는 일이 아니라 <b>열을 시간축에 나란히 놓는 일</b>입니다.
         </p>
       </div>
     </div>
@@ -109,21 +112,21 @@
           <span class="card-num">01</span>
           <div>
             <h2 class="card-title">데이터 불러오기 · 결합</h2>
-            <p class="card-desc">CSV · JSON · 표준 테이블. 여러 파일을 함께 올려 시간 허용 오차로 결합합니다.</p>
+            <p class="card-desc">Excel(.xlsx · .xls) · CSV · JSON. RRI 파일은 epoch HRV로 자동 집계하고, 여러 파일은 시간 허용 오차로 결합합니다.</p>
           </div>
         </div>
 
         <div class="dropzone" id="dropzone" tabindex="0" role="button"
-             aria-label="CSV 또는 JSON 파일 여러 개를 선택하거나 끌어놓기">
+             aria-label="Excel 또는 CSV 파일 여러 개를 선택하거나 끌어놓기">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
             <path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
           </svg>
           <strong>파일을 끌어놓거나 눌러서 선택</strong>
-          <span>혈압 · 웨어러블 · 환경 CSV를 각각 또는 한 번에</span>
-          <div class="hint">.csv · .tsv · .json · 여러 개 선택 가능</div>
+          <span>워치 RRI · 혈압 · 환경 파일을 각각 또는 한 번에</span>
+          <div class="hint">.xlsx · .xls · .csv · .tsv · .json · Apple Watch · Galaxy Watch · RRI 지원 기기</div>
         </div>
-        <input type="file" id="fileInput" accept=".csv,.tsv,.txt,.json" multiple hidden>
+        <input type="file" id="fileInput" accept=".xlsx,.xlsm,.xls,.csv,.tsv,.txt,.json" multiple hidden>
 
         <div class="files-box">
           <div class="files-head">
@@ -152,10 +155,18 @@
         </div>
 
         <div class="btn-row">
+          <button class="btn secondary small" id="watchBtn" type="button">데모 · 워치 RRI</button>
           <button class="btn secondary small" id="demoBtn" type="button">데모 · 도시 vs 숲 14일</button>
           <button class="btn secondary small" id="cohortBtn" type="button">데모 · 코호트 6인</button>
           <button class="btn secondary small" id="nightBtn" type="button">데모 · 야간→아침</button>
           <button class="btn ghost small" id="resetBtn" type="button">초기화</button>
+        </div>
+
+        <div class="sample-row">
+          <span class="sample-label">RRI 샘플</span>
+          <button class="link-mini" id="rriSampleXlsx" type="button">.xlsx 내려받기</button>
+          <button class="link-mini" id="rriSampleCsv" type="button">.csv 내려받기</button>
+          <span class="muted">내려받은 파일을 그대로 올려 엑셀 경로를 시험해 보세요.</span>
         </div>
 
         <div class="file-meta" id="fileMeta">아직 불러온 파일이 없습니다.</div>
@@ -199,6 +210,31 @@
             </table>
           </div>
         </details>
+      </article>
+
+      <!-- RRI ---------------------------------------------------------- -->
+      <article class="card span-12" id="rri">
+        <div class="card-head">
+          <span class="card-num">RRI</span>
+          <div>
+            <h2 class="card-title">R-R 간격 → HRV (워치 원시 데이터)</h2>
+            <p class="card-desc">Apple Watch 비트-투-비트 · Samsung Health / Galaxy Watch · Polar H10 · Garmin · Movesense · Kubios의 간격 파일을 읽어 <b>단위를 감지</b>하고, 생리적 범위를 벗어난 간격과 20% 넘는 급변을 걸러낸 뒤 <b>epoch별 RMSSD · SDNN · pNN50 · 평균 심박</b>을 계산합니다.</p>
+          </div>
+          <span class="status-pill" id="rriStatus">대기</span>
+        </div>
+        <div class="mixed-kpis" id="rriKpis"></div>
+        <p class="pair-mode" id="rriNote">Apple Watch 비트-투-비트(.xlsx/.csv)나 Galaxy Watch·Polar H10·Garmin·Kubios의 RRI 파일을 올리면 박동 간격에서 RMSSD · SDNN · pNN50 · 평균 심박을 직접 계산합니다.</p>
+        <div class="table-scroll">
+          <table class="data-table" id="rriTable">
+            <thead><tr><th>시각</th><th>피험자</th><th>조건</th><th>간격 (사용/전체)</th><th>제거</th><th>RMSSD</th><th>SDNN</th><th>pNN50</th><th>평균 HR</th></tr></thead>
+            <tbody><tr><td colspan="9" class="muted">아직 RRI 파일이 없습니다.</td></tr></tbody>
+          </table>
+        </div>
+        <p class="table-foot">
+          단위는 중앙값으로 판단합니다(사람의 간격이 0.4–2.0 s이므로 중앙값 &lt; 10이면 초로 보고 ×1000). 제거 규칙은
+          300–2000 ms와 직전 유지 간격 대비 20% 초과 변화이며, 제거된 간격은 연속 차분에 쓰지 않아 RMSSD·pNN50이
+          인위적으로 커지지 않습니다. 정의는 Task Force ESC/NASPE (1996) · Shaffer &amp; Ginsberg (2017)를 따릅니다.
+        </p>
       </article>
 
       <!-- 02 summary ---------------------------------------------------- -->
@@ -366,9 +402,9 @@
         </div>
         <ul class="export-list">
           <li><b>CSV</b> — QC를 통과한 표준 테이블(subject_id 포함, UTF-8 BOM)</li>
-          <li><b>JSON</b> — <code>schema_version 0.4.0</code> · 혼합효과모형 · 피험자별 기울기 · 피험자 내 z · 정렬 보고 · 갭 맵 · BH-FDR q · 비교 · 상관 · 지표 정의</li>
-          <li><b>Markdown</b> — 8장 리포트: 품질 · 요약 · 비교(q · p_holm) · 상관 · 갭 맵 · <b>혼합효과모형·피험자별 민감도</b> · 조건별 평균 · 지표 정의와 경계</li>
-          <li>Python 엔진은 같은 정의로 <b>.xlsx</b> 다중 시트 보고서까지 만듭니다.</li>
+          <li><b>JSON</b> — <code>schema_version 0.5.0</code> · RRI 집계 · 혼합효과모형 · 피험자별 기울기 · 피험자 내 z · 정렬 보고 · 갭 맵 · BH-FDR q · 비교 · 상관 · 지표 정의</li>
+          <li><b>Markdown</b> — 8장 리포트: 품질 · 요약(＋<b>RRI → HRV</b>) · 비교(q · p_holm) · 상관 · 갭 맵 · <b>혼합효과모형·피험자별 민감도</b> · 조건별 평균 · 지표 정의와 경계</li>
+          <li>Python 엔진은 같은 정의로 <b>.xlsx</b> 다중 시트 보고서(<b>RRISummary</b> 포함)까지 만듭니다.</li>
         </ul>
       </article>
 
@@ -427,14 +463,17 @@
         </div>
         <div class="code-split">
           <pre class="code-block"><code><span class="c"># pip install -e ".[api,dev]"</span>
-<span class="k">from</span> heartmetric_core <span class="k">import</span> align_streams, analyze, exporter
+<span class="k">from</span> heartmetric_core <span class="k">import</span> align_streams, analyze, exporter, loader
+
+watch = loader.load_excel(<span class="s">"apple_watch_rri.xlsx"</span>)   <span class="c"># RRI → epoch HRV</span>
+<span class="k">print</span>(watch.rri[<span class="s">"epochs_kept"</span>], watch.rri[<span class="s">"artifacts"</span>])
 
 aligned = align_streams([
-    <span class="s">"cuff_bp.csv"</span>, <span class="s">"wearable.json"</span>, <span class="s">"environment.csv"</span>,
-], tolerance_minutes=<span class="s">30</span>)          <span class="c"># 여기와 같은 규칙</span>
+    watch, <span class="s">"cuff_morning.csv"</span>, <span class="s">"environment.csv"</span>,
+], tolerance_minutes=<span class="s">30</span>)                    <span class="c"># 여기와 같은 규칙</span>
 
-bundle = analyze(aligned.frame, paired=<span class="s">True</span>)   <span class="c"># subject_id 대응표본</span>
-exporter.save(bundle, <span class="s">"report.xlsx"</span>)          <span class="c"># 11 sheets</span>
+bundle = analyze(aligned.frame, paired=<span class="s">True</span>)
+exporter.save(bundle, <span class="s">"report.xlsx"</span>)            <span class="c"># + RRISummary sheet</span>
 exporter.to_markdown(bundle, <span class="s">"report.md"</span>)</code></pre>
           <div class="code-side">
             <p><b>CLI</b></p>
@@ -442,7 +481,7 @@ exporter.to_markdown(bundle, <span class="s">"report.md"</span>)</code></pre>
   -i bp.csv -i oura.json -i env.csv \
   --merge --tolerance-minutes 30 \
   -o report.md</code></pre>
-            <p class="muted"><b id="testCount">140</b>개 pytest · GitHub Actions CI · NumPy/Pandas 외 의존성 없음(혼합효과모형·통계 자체 구현)</p>
+            <p class="muted"><b id="testCount">170</b>개 pytest · 웹/Python 수치 교차검증 · Excel은 openpyxl/xlrd, 브라우저는 SheetJS 로컬 벤더 · 혼합효과모형·통계 자체 구현</p>
             <p class="muted">합성 데모는 화면에서 자체 시드로 생성되므로 Python 데모와 소수점 단위에서 조금 다를 수 있습니다. 같은 파일·같은 허용 오차를 넣으면 두 경로의 계산 정의는 동일합니다.</p>
             <a class="link-btn" href="https://github.com/sunbear5020/heartmetric" target="_blank" rel="noopener">저장소 보기 ↗</a>
           </div>
@@ -463,14 +502,14 @@ exporter.to_markdown(bundle, <span class="s">"report.md"</span>)</code></pre>
         </p>
         <p class="cite">
           FEI · HEL Lab, Gyeongsang National University. (2026).<br>
-          HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.4.0) [Software].
+          HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.5.0) [Software].
         </p>
       </div>
       <div>
         <h2>비제휴 고지</h2>
         <p>
-          HEARTMETRIC은 <b>Oura Health Oy · Apple Inc. · 혈압계 제조사와 제휴하거나
-          보증받지 않은 독립 프로젝트</b>입니다. 제품명은 파일 형식을 설명하기 위해서만 쓰였습니다.
+          HEARTMETRIC은 <b>Apple Inc. · Samsung Electronics · Oura Health Oy · 혈압계·웨어러블
+          제조사와 제휴하거나 보증받지 않은 독립 프로젝트</b>입니다. 제품명은 파일 형식을 설명하기 위해서만 쓰였습니다.
         </p>
         <h2>의료기기 아님</h2>
         <p class="muted">
@@ -495,19 +534,20 @@ exporter.to_markdown(bundle, <span class="s">"report.md"</span>)</code></pre>
       </span>
       <div>
         <p class="footer-name">HEARTMETRIC</p>
-        <p class="muted">Environmental Cardiovascular Response Platform · v0.4.0</p>
+        <p class="muted">Environmental Cardiovascular Response Platform · v0.5.0</p>
       </div>
     </div>
     <div class="footer-meta">
       <p><b>FEI · HEL Lab</b> · 경상국립대학교 환경산림과학부 산림환경자원학과</p>
       <p class="muted">농대2호관 452동 237호 · bkim5020@gnu.ac.kr</p>
-      <p class="muted">MIT License · 100% 브라우저 실행 · Oura · Apple 비제휴 · 의료기기 아님</p>
+      <p class="muted">MIT License · 100% 브라우저 실행 · Apple · Samsung · Oura 비제휴 · 의료기기 아님</p>
     </div>
   </div>
 </footer>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="app.js?v=12"></script>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>

@@ -18,10 +18,12 @@ from xml.etree import ElementTree as ET
 
 import pandas as pd
 
+from . import rri as rri_module
 from . import schema
 from .schema import CONDITION, FLAGS, METRIC_COLUMNS, NOTES, SOURCE, STANDARD_COLUMNS, SUBJECT, TIMESTAMP
 
 DEFAULT_TIMEZONE = "Asia/Seoul"
+EXCEL_SUFFIXES = (".xlsx", ".xlsm", ".xls")
 
 
 @dataclass
@@ -36,9 +38,10 @@ class LoadResult:
     rows_read: int = 0
     format: str = ""
     has_condition: bool = False
+    rri: Dict[str, Any] | None = None
 
     def summary(self) -> Dict[str, Any]:
-        return {
+        summary = {
             "source": self.source,
             "format": self.format,
             "rows_read": self.rows_read,
@@ -48,6 +51,9 @@ class LoadResult:
             "warnings": list(self.warnings),
             "has_condition": self.has_condition,
         }
+        if self.rri is not None:
+            summary["rri"] = self.rri
+        return summary
 
 
 # --------------------------------------------------------------- time parsing
@@ -107,6 +113,15 @@ def _canonical_headers(columns: Iterable[object]) -> tuple[Dict[str, str], List[
         else:
             unmapped.append(str(raw))
     return mapping, unmapped
+
+
+def _looks_like_path(data: Any) -> bool:
+    """True when the string could be a path (a long CSV body would raise OSError)."""
+    try:
+        text = str(data)
+    except Exception:  # pragma: no cover - defensive
+        return False
+    return "\n" not in text and len(text) < 4096
 
 
 def _find_header(columns: Iterable[object], aliases: Sequence[str]) -> str | None:
@@ -285,19 +300,255 @@ def _finalize(
 # ------------------------------------------------------------------- readers
 
 
+
+def _finalize_rri(
+    raw: pd.DataFrame,
+    *,
+    source: str,
+    format_name: str,
+    epoch_seconds: float,
+    min_intervals: int,
+    warnings: List[str],
+) -> LoadResult | None:
+    """Route a table that carries an R-R interval column through :mod:`rri`.
+
+    Returns ``None`` when the table has no interval column, so the caller can
+    fall back to the ordinary metric loader.
+    """
+    column = rri_module.find_rri_column(raw.columns)
+    if column is None:
+        return None
+    aggregated = rri_module.aggregate(
+        raw,
+        rri_column=column,
+        epoch_seconds=epoch_seconds,
+        min_intervals=min_intervals,
+        source=source,
+    )
+    frame = aggregated.frame
+    for extra in (FLAGS, NOTES):
+        if extra in frame.columns:
+            frame[extra] = frame[extra].astype("string")
+    has_condition = bool(frame[CONDITION].notna().any()) if CONDITION in frame.columns else False
+    return LoadResult(
+        frame=frame,
+        source=source,
+        mapping=dict(aggregated.mapping),
+        unmapped=[],
+        warnings=list(dict.fromkeys(warnings + aggregated.warnings)),
+        rows_read=int(len(raw)),
+        format=format_name,
+        has_condition=has_condition,
+        rri=aggregated.summary(),
+    )
+
+
+def _excel_source(data: Any, suffix: str | None) -> tuple[Any, str | None]:
+    """Return an Excel-readable buffer and the engine name for the file type."""
+    engine = "xlrd" if str(suffix or "").lower() == ".xls" else None
+    if isinstance(data, (bytes, bytearray)):
+        return io.BytesIO(bytes(data)), engine
+    if isinstance(data, (str, os.PathLike)) and Path(str(data)).exists():
+        path = Path(str(data))
+        if engine is None and path.suffix.lower() == ".xls":
+            engine = "xlrd"
+        return path, engine
+    if hasattr(data, "read"):
+        payload = data.read()
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")
+        return io.BytesIO(payload), engine
+    raise TypeError("Excel input must be a path, bytes or a file object")
+
+
+def _read_excel_sheets(data: Any, suffix: str | None = None) -> Dict[str, pd.DataFrame]:
+    buffer, engine = _excel_source(data, suffix)
+    try:
+        return pd.read_excel(buffer, sheet_name=None, header=None, engine=engine)
+    except ImportError as error:  # pragma: no cover - depends on the install
+        raise ValueError(
+            "reading .xls needs the xlrd package (pip install xlrd); .xlsx needs openpyxl"
+        ) from error
+
+
+def _sheet_table(raw: pd.DataFrame, max_scan: int = 30) -> tuple[pd.DataFrame, int]:
+    """Find the header row inside a sheet and return the table below it.
+
+    Vendor exports often put a title, a subject line and a device serial above
+    the real header. The row with the most recognizable column names in the
+    first 30 rows wins; ties go to the earliest row.
+    """
+    best_row, best_score = 0, 0
+    for index in range(min(max_scan, len(raw))):
+        cells = [c for c in raw.iloc[index].tolist() if not pd.isna(c) and str(c).strip() != ""]
+        if len(cells) < 2:
+            continue
+        score = sum(
+            1
+            for cell in cells
+            if schema.canonical_column(cell) or rri_module.find_rri_column([cell])
+        )
+        if score > best_score:
+            best_row, best_score = index, score
+    headers: List[str] = []
+    for position, value in enumerate(raw.iloc[best_row].tolist()):
+        text = "" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value).strip()
+        if not text or text.lower() == "nan":
+            text = f"col{position + 1}"
+        headers.append(text)
+    counts: Dict[str, int] = {}
+    unique: List[str] = []
+    for header in headers:
+        if header in counts:
+            counts[header] += 1
+            unique.append(f"{header}_{counts[header]}")
+        else:
+            counts[header] = 0
+            unique.append(header)
+    body = raw.iloc[best_row + 1 :].copy()
+    body.columns = unique
+    body = body.dropna(how="all")
+    return body, int(best_row)
+
+
+def _choose_excel_sheet(
+    sheets: Mapping[str, pd.DataFrame],
+) -> tuple[str, pd.DataFrame, int, List[str]]:
+    """Pick the sheet that carries RRI or recognizable health columns."""
+    warnings: List[str] = []
+    candidates: List[tuple[str, pd.DataFrame, int]] = []
+    for name, raw in sheets.items():
+        if raw is None or raw.empty:
+            continue
+        body, header_row = _sheet_table(raw)
+        if body.empty:
+            continue
+        candidates.append((str(name), body, header_row))
+    if not candidates:
+        return "", schema.empty_frame(), 0, ["the workbook held no readable sheet"]
+    for name, body, header_row in candidates:
+        if rri_module.find_rri_column(body.columns):
+            if header_row:
+                warnings.append(
+                    f"sheet '{name}': the header was found on row {header_row + 1} "
+                    "(metadata rows above it were skipped)"
+                )
+            return name, body, header_row, warnings
+    for name, body, header_row in candidates:
+        if any(schema.canonical_column(column) for column in body.columns):
+            if header_row:
+                warnings.append(
+                    f"sheet '{name}': the header was found on row {header_row + 1} "
+                    "(metadata rows above it were skipped)"
+                )
+            return name, body, header_row, warnings
+    name, body, header_row = candidates[0]
+    warnings.append(f"sheet '{name}' was read but no column name was recognized")
+    return name, body, header_row, warnings
+
+
+def load_excel(
+    data: Any,
+    *,
+    source: str = "generic",
+    timezone: str = DEFAULT_TIMEZONE,
+    condition: str | None = None,
+    sheet: str | None = None,
+    epoch_seconds: float = rri_module.DEFAULT_EPOCH_SECONDS,
+    min_intervals: int = rri_module.DEFAULT_MIN_INTERVALS,
+) -> LoadResult:
+    """Load an Excel workbook (``.xlsx`` / ``.xlsm`` / ``.xls``).
+
+    The sheet and the header row are chosen automatically: a sheet with an R-R
+    interval column wins (its beats are aggregated into HRV epochs), then a
+    sheet with recognizable health columns, then the first readable sheet.
+    """
+    suffix = None
+    if isinstance(data, (str, os.PathLike)):
+        suffix = Path(str(data)).suffix.lower()
+    sheets = _read_excel_sheets(data, suffix)
+    if not sheets:
+        return LoadResult(
+            frame=schema.empty_frame(),
+            source=source,
+            warnings=["the workbook held no sheet"],
+            format="excel",
+        )
+    warnings: List[str] = []
+    if sheet is not None:
+        if sheet not in sheets:
+            raise ValueError(f"sheet not found: {sheet}")
+        body, header_row = _sheet_table(sheets[sheet])
+        name = sheet
+    else:
+        name, body, header_row, sheet_warnings = _choose_excel_sheet(sheets)
+        warnings.extend(sheet_warnings)
+    rows_read = int(len(body))
+    if rows_read == 0:
+        return LoadResult(
+            frame=schema.empty_frame(),
+            source=source,
+            warnings=warnings + ["the chosen sheet held no data row"],
+            format="excel",
+        )
+
+    rri_loaded = _finalize_rri(
+        body,
+        source=source,
+        format_name=f"excel({name})",
+        epoch_seconds=epoch_seconds,
+        min_intervals=min_intervals,
+        warnings=warnings,
+    )
+    if rri_loaded is not None:
+        if condition:
+            rri_loaded.frame[CONDITION] = schema.normalize_condition(condition)
+            rri_loaded.mapping[CONDITION] = "argument"
+            rri_loaded.has_condition = True
+        return rri_loaded
+
+    mapping, unmapped = _canonical_headers(body.columns)
+    if not mapping:
+        warnings.append("no column name matched a known alias; the sheet was left unmapped")
+    frame = _rename_to_standard(body, mapping)
+    frame = _apply_units(frame, warnings)
+    result = _finalize(
+        frame,
+        source=source,
+        mapping=mapping,
+        unmapped=unmapped,
+        warnings=warnings,
+        timezone=timezone,
+        format_name=f"excel({name})",
+        rows_read=rows_read,
+    )
+    if condition:
+        result.frame[CONDITION] = schema.normalize_condition(condition)
+        result.mapping[CONDITION] = "argument"
+        result.has_condition = True
+    return result
+
+
 def load_csv(
     data: Any,
     *,
     source: str = "generic",
     timezone: str = DEFAULT_TIMEZONE,
     encoding: str | None = None,
+    epoch_seconds: float = rri_module.DEFAULT_EPOCH_SECONDS,
+    min_intervals: int = rri_module.DEFAULT_MIN_INTERVALS,
 ) -> LoadResult:
-    """Load a CSV/TSV export (path, bytes, file object or string)."""
+    """Load a CSV/TSV export (path, bytes, file object or string).
+
+    A file whose header carries an R-R interval column (``rri``, ``rr_ms``,
+    ``ibi``, ``nn`` …) is aggregated into HRV epochs instead of being read as a
+    one-row-per-measurement table.
+    """
     warnings: List[str] = []
     if isinstance(data, (bytes, bytearray)):
         buffer = io.BytesIO(data)
         probe = data[:4096]
-    elif isinstance(data, (str, os.PathLike)) and Path(str(data)).exists():
+    elif isinstance(data, (str, os.PathLike)) and _looks_like_path(data) and Path(str(data)).exists():
         buffer = Path(str(data))
         probe = Path(str(data)).read_bytes()[:4096]
     elif hasattr(data, "read"):
@@ -341,6 +592,17 @@ def load_csv(
     rows_read = len(raw_frame)
     raw_frame = raw_frame.replace({"": pd.NA})
     raw_frame.columns = [str(c).strip() for c in raw_frame.columns]
+
+    rri_loaded = _finalize_rri(
+        raw_frame,
+        source=source,
+        format_name="csv",
+        epoch_seconds=epoch_seconds,
+        min_intervals=min_intervals,
+        warnings=warnings,
+    )
+    if rri_loaded is not None:
+        return rri_loaded
 
     pivot, pivot_mapping = _pivot_long_format(raw_frame, warnings)
     if pivot is not None:
@@ -550,7 +812,17 @@ def detect_source(name: str, frame: pd.DataFrame | None = None) -> str:
     lowered = str(name).lower()
     if "oura" in lowered:
         return "oura"
-    if "apple" in lowered or "health" in lowered:
+    if "galaxy" in lowered or "samsung" in lowered or "shealth" in lowered:
+        return "galaxy_watch"
+    if (
+        "apple" in lowered
+        or "watch" in lowered
+        or "polar" in lowered
+        or "garmin" in lowered
+        or "movesense" in lowered
+        or "kubios" in lowered
+        or "health" in lowered
+    ):
         return "apple_health"
     if frame is not None:
         columns = {schema.normalize_key(c) for c in frame.columns}
@@ -565,15 +837,31 @@ def load_file(
     source: str | None = None,
     timezone: str = DEFAULT_TIMEZONE,
     condition: str | None = None,
+    epoch_seconds: float = rri_module.DEFAULT_EPOCH_SECONDS,
+    min_intervals: int = rri_module.DEFAULT_MIN_INTERVALS,
 ) -> LoadResult:
-    """Load any supported file by extension (CSV, TSV, JSON, Apple Health XML)."""
+    """Load any supported file by extension (CSV, TSV, JSON, Excel, Apple Health XML)."""
     path = Path(str(path))
     if not path.exists():
         raise FileNotFoundError(f"input file not found: {path}")
     guessed = source or detect_source(path.name)
     suffix = path.suffix.lower()
     if suffix in (".csv", ".tsv", ".txt"):
-        result = load_csv(path, source=guessed, timezone=timezone)
+        result = load_csv(
+            path,
+            source=guessed,
+            timezone=timezone,
+            epoch_seconds=epoch_seconds,
+            min_intervals=min_intervals,
+        )
+    elif suffix in EXCEL_SUFFIXES:
+        result = load_excel(
+            path,
+            source=guessed,
+            timezone=timezone,
+            epoch_seconds=epoch_seconds,
+            min_intervals=min_intervals,
+        )
     elif suffix == ".json":
         result = load_json(path, source=guessed, timezone=timezone)
     elif suffix == ".xml":
@@ -611,6 +899,9 @@ def load_any(
                 return load_apple_health_xml(temp_path, timezone=timezone)
             finally:
                 os.unlink(temp_path)
+        if head.startswith(b"PK\x03\x04") or head.startswith(b"\xd0\xcf\x11\xe0"):
+            # A workbook is a ZIP (.xlsx/.xlsm) or an OLE container (.xls).
+            return load_excel(data, source=guessed, timezone=timezone)
         if text.startswith("{") or text.startswith("["):
             return load_json(data, source=guessed, timezone=timezone)
         return load_csv(data, source=guessed, timezone=timezone)

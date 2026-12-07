@@ -13,8 +13,14 @@ import sys
 
 import quickjs
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
 HERE = pathlib.Path(__file__).resolve().parent
-APP = (HERE.parent / "web" / "app.js").read_text(encoding="utf-8")
+ROOT = HERE.parent
+APP = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+VENDOR_XLSX = (ROOT / "web" / "vendor" / "xlsx.full.min.js").read_text(encoding="utf-8")
+WATCH_XLSX = ROOT / "examples" / "streams" / "watch_rri.xlsx"
+WATCH_CSV = ROOT / "examples" / "streams" / "watch_rri.csv"
 
 DOM_STUB = r"""
 class FakeCtx {
@@ -225,6 +231,59 @@ CHECK = r"""
   const cohortMd = H.markdownReport();
   out.mixedMarkdown = ['## 6. 혼합효과모형 & 피험자별 민감도', '### 6.1 피험자별 민감도 기울기',
     '### 6.2 피험자 내 Z-score', '## 7. 조건별 평균', '## 8. 지표 정의와 경계'].every((s) => cohortMd.includes(s));
+
+  // ---- v0.5: RRI engine, Excel input, and parity with the Python engine
+  const bytes = new Uint8Array(__XLSX_BYTES__);
+  const workbook = H.parseWorkbook(bytes.buffer, 'watch_rri.xlsx');
+  const byTime = (a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0);
+  out.rriXlsx = {
+    rows: workbook.rri.rows.length,
+    unit: workbook.rri.unit,
+    intervals: workbook.rri.intervals,
+    used: workbook.rri.intervals_used,
+    artifacts: workbook.rri.artifacts,
+    pct: workbook.rri.artifact_pct,
+    kept: workbook.rri.epochs_kept,
+    skipped: workbook.rri.epochs_skipped,
+    headerWarning: (workbook.warnings || []).some((w) => w.includes('머리글') || w.toLowerCase().includes('header')),
+    values: workbook.rri.rows.slice().sort(byTime)
+      .map((r) => [r.condition, r.rmssd, r.sdnn, r.pnn50, r.mean_hr, r.n_intervals, r.n_used, r.artifacts]),
+  };
+  const csvLoaded = H.loadText(__WATCH_CSV__, 'watch_rri.csv');
+  out.rriCsv = {
+    unit: csvLoaded.rri.unit,
+    rows: csvLoaded.rri.rows.length,
+    values: csvLoaded.rri.rows.slice().sort(byTime)
+      .map((r) => [r.condition, r.rmssd, r.sdnn, r.pnn50, r.mean_hr, r.n_intervals, r.n_used, r.artifacts]),
+  };
+  const demoRecords = H.generateWatchRecords(4);
+  const demoLoaded = H.loadRriTable(demoRecords, ['timestamp', 'subject_id', 'condition', 'RRI (ms)'], 'apple_watch_rri.xlsx');
+  out.rriDemo = {
+    rows: demoLoaded.rows.length,
+    epochSeconds: demoLoaded.rri.epoch_seconds,
+    minIntervals: demoLoaded.rri.min_intervals,
+    artifacts: demoLoaded.rri.artifacts,
+    conditions: [...new Set(demoLoaded.rows.map((r) => r.condition))].sort(),
+    first: demoLoaded.rows[0] ? { rmssd: demoLoaded.rows[0].rmssd, sdnn: demoLoaded.rows[0].sdnn, pnn50: demoLoaded.rows[0].pnn50, hr: demoLoaded.rows[0].hr } : null,
+  };
+  const seconds = H.detectRriUnit([0.8, 0.81, 0.79, 0.8]);
+  const direct = H.rriMetrics([800, 810, 790, 800, 820]);
+  out.rriUnit = { scale: seconds.scale, unit: seconds.unit, rmssd: direct.rmssd, sdnn: direct.sdnn, pnn50: direct.pnn50, hr: direct.meanHr };
+  const screened = H.filterRriArtifacts([800, 810, 250, 805, 1450, 800, 2100, 795]);
+  out.rriScreen = { outOfRange: screened.outOfRange, jump: screened.jump, removed: screened.removed, pct: screened.artifactPct, kept: screened.values };
+  const savedRows = H.state.rows;
+  const savedRri = H.state.rri;
+  H.state.rows = csvLoaded.rows;
+  H.state.rri = csvLoaded.rri;
+  H.renderRri();
+  out.rriUi = {
+    status: document.getElementById('rriStatus').textContent,
+    kpis: document.getElementById('rriKpis').innerHTML.length,
+    note: document.getElementById('rriNote').textContent.slice(0, 40),
+    table: document.getElementById('rriTable').querySelector('tbody').innerHTML.includes('RMSSD') === false,
+  };
+  H.state.rows = savedRows;
+  H.state.rri = savedRri;
   return out;
 })()
 """
@@ -266,7 +325,7 @@ EXPECTED_BH = [0.012, 0.048, 0.1008, 0.1008, 0.1008, 0.12, 0.12686, 0.24218, 0.2
 EXPECTED_HOLM = [0.012, 0.088, 0.39, 0.39, 0.39, 0.42, 0.444, 1.0, 1.0, 1.0, 1.0, 1.0]
 
 
-def verify(result: dict) -> list[str]:
+def verify(result: dict, python_values: list | None = None) -> list[str]:
     """Checks the run must satisfy; returns the failures (empty means pass)."""
     failures: list[str] = []
 
@@ -274,7 +333,7 @@ def verify(result: dict) -> list[str]:
         if not condition:
             failures.append(f"{label}{(': ' + detail) if detail else ''}")
 
-    check("version 0.4.0", result.get("version") == "0.4.0" and result.get("schema") == "0.4.0",
+    check("version 0.5.0", result.get("version") == "0.5.0" and result.get("schema") == "0.5.0",
           str(result.get("version")))
     check("demo rows", result["demo"]["rows"] > 0)
     check("welch row", result["unpaired"]["n"] == 1)
@@ -283,7 +342,7 @@ def verify(result: dict) -> list[str]:
     check("alignment matched", result["alignment"]["matched"] > 0)
     check("three csv joined", result["threeCsv"]["sbp"] == 126 and result["threeCsv"]["rmssd"] == 44)
     check("zero tolerance unmatched", result["zeroTolerance"]["matched"] == 0)
-    check("bundle schema", result["bundle"]["schema"] == "0.4.0", str(result["bundle"]["schema"]))
+    check("bundle schema", result["bundle"]["schema"] == "0.5.0", str(result["bundle"]["schema"]))
     check("markdown sections", result["markdown"]["sections"] is True)
     check("markdown q column", result["markdown"]["q"] is True)
 
@@ -357,28 +416,82 @@ def verify(result: dict) -> list[str]:
 
     ui_mixed = result["uiMixedCohort"]
     check("UI cohort mixed", ui_mixed["available"] and ui_mixed["models"] == 10 and ui_mixed["primary"] == "sbp ~ condition", str(ui_mixed))
-    check("UI cohort bundle", ui_mixed["schema"] == "0.4.0" and ui_mixed["bundleMixed"] and ui_mixed["bundleModels"] == 10, str(ui_mixed))
+    check("UI cohort bundle", ui_mixed["schema"] == "0.5.0" and ui_mixed["bundleMixed"] and ui_mixed["bundleModels"] == 10, str(ui_mixed))
     check("UI cohort slopes/within/row z", ui_mixed["slopes"] == 2 and ui_mixed["within"] and ui_mixed["rowZ"], str(ui_mixed))
     check("UI mixed panel status", "명" in str(ui_mixed["status"]), str(ui_mixed.get("status")))
     check("mixed markdown chapter", result["mixedMarkdown"] is True)
+
+    # ---- v0.5: RRI engine and Excel input
+    xlsx = result["rriXlsx"]
+    check("excel sheet + header found", xlsx["rows"] == 4 and xlsx["headerWarning"], str(xlsx))
+    check("excel interval count", xlsx["intervals"] == 1080 and xlsx["used"] == 1075, str(xlsx))
+    check("excel artifacts", xlsx["artifacts"] == 5 and xlsx["skipped"] == 0, str(xlsx))
+    check("excel unit ms", xlsx["unit"] == "ms", str(xlsx.get("unit")))
+    check("csv and xlsx agree", result["rriCsv"]["values"] == xlsx["values"] and result["rriCsv"]["rows"] == 4,
+          str(result["rriCsv"]["rows"]))
+    if python_values is not None:
+        check("python/excel row count", len(python_values) == len(xlsx["values"]),
+              f"{len(python_values)} vs {len(xlsx['values'])}")
+        for expected, actual in zip(python_values, xlsx["values"]):
+            for label, want, got in zip(("rmssd", "sdnn", "pnn50", "hr"), expected[1:5], actual[1:5]):
+                ok = want is None and got is None
+                if not ok:
+                    ok = want is not None and got is not None and abs(float(want) - float(got)) <= 0.011
+                check(f"python/js {expected[0]} {label}", ok, f"{got} vs {want}")
+            check(f"python/js {expected[0]} conditions", expected[0] == actual[0], f"{actual[0]} vs {expected[0]}")
+
+    unit = result["rriUnit"]
+    check("seconds detected", unit["unit"] == "s" and unit["scale"] == 1000, str(unit))
+    check("rriMetrics definition", abs(unit["rmssd"] - 15.811388300841896) < 1e-9
+          and abs(unit["sdnn"] - 11.40175425099138) < 1e-9 and unit["pnn50"] == 0, str(unit))
+
+    screen = result["rriScreen"]
+    check("artifact screen", screen["outOfRange"] == 2 and screen["jump"] == 1 and screen["removed"] == 3, str(screen))
+    check("artifact kept values", screen["kept"] == [800, 810, 805, 800, 795], str(screen["kept"]))
+
+    demo = result["rriDemo"]
+    check("watch demo epochs", demo["rows"] == 4 and demo["epochSeconds"] == 300 and demo["minIntervals"] == 20, str(demo))
+    check("watch demo conditions", demo["conditions"] == ["forest", "urban"], str(demo["conditions"]))
+    check("watch demo artifacts", demo["artifacts"] >= 4, str(demo["artifacts"]))
+    check("watch demo values", demo["first"] is not None and 5 < demo["first"]["rmssd"] < 80
+          and demo["first"]["pnn50"] >= 0, str(demo["first"]))
+
+    ui = result["rriUi"]
+    check("RRI panel status", "epoch" in str(ui["status"]), str(ui))
+    check("RRI panel kpis and table", ui["kpis"] > 100 and ui["table"], str(ui))
     return failures
 
 
 def main() -> int:
     ctx = quickjs.Context()
     ctx.eval(DOM_STUB)
+    ctx.eval(VENDOR_XLSX)
     ctx.eval(APP)
+    from heartmetric_core import loader as py_loader
+
+    python_rri = py_loader.load_excel(WATCH_XLSX)
+    python_rows = sorted(python_rri.rri["rows"], key=lambda row: row["timestamp"])
+    python_values = [
+        [row["condition"], row["rmssd"], row["sdnn"], row["pnn50"], row["mean_hr"],
+         row["n_intervals"], row["n_used"], row["artifacts"]]
+        for row in python_rows
+    ]
     script = (
         CHECK.replace("__COMPAT__", json.dumps(COMPAT_ROWS))
         .replace("__CSV_BP__", json.dumps(json.dumps(CSV_BP)))
         .replace("__CSV_WEAR__", json.dumps(json.dumps(CSV_WEAR)))
         .replace("__CSV_ENV__", json.dumps(json.dumps(CSV_ENV)))
     )
+    script = (
+        script.replace("__XLSX_BYTES__", json.dumps(list(WATCH_XLSX.read_bytes())))
+        .replace("__WATCH_CSV__", json.dumps(WATCH_CSV.read_text(encoding="utf-8-sig")))
+    )
+    ctx.eval("var PY_RRI = %s;" % json.dumps(python_values))
     raw = ctx.eval(script)
     raw = ctx.eval("JSON.stringify(" + "(" + script + "))") if not isinstance(raw, (dict, list, str)) else raw
     result = raw if isinstance(raw, (dict, list)) else json.loads(raw)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-    failures = verify(result)
+    failures = verify(result, python_values)
     if failures:
         print("\nFAILED CHECKS:")
         for failure in failures:

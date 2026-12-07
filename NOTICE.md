@@ -9,22 +9,35 @@ reviewer — can check the boundary before using a number it produces.
 
 ## 1. Hardware and API boundary
 
-HEARTMETRIC does **not** obtain blood pressure from a ring or a watch.
+HEARTMETRIC reads blood pressure from a **cuff** (or from a watch value that the
+file explicitly names as cuff-calibrated). It never infers mmHg from HRV.
 
 | Stream | Source in HEARTMETRIC | What it contains |
 | --- | --- | --- |
-| Blood pressure (SBP/DBP) | Cuff reading exported from Apple Health (CSV/XML), or any CSV/JSON with a cuff column | mmHg, intermittent |
-| Heart rate | Oura / Apple Watch export (CSV/JSON), Apple Health XML | bpm, per record or nightly aggregate |
-| HRV | Oura `average_hrv` (rMSSD, ms), Apple Health `HeartRateVariabilitySDNN` | ms |
+| Blood pressure (SBP/DBP) | Cuff reading exported from Apple Health (CSV/XML), or any CSV/Excel/JSON with a cuff column | mmHg, intermittent |
+| Beat-to-beat intervals (RRI) | Apple Watch beat-to-beat export, Samsung Health / Galaxy Watch, Polar H10, Garmin, Movesense, Kubios (xlsx/xls/csv) | ms per beat |
+| Heart rate | Apple Watch / Galaxy Watch export (CSV/JSON), Apple Health XML, or computed from RRI | bpm |
+| HRV | RMSSD · SDNN · pNN50 computed from RRI; Oura `average_hrv` (RMSSD, legacy); Apple Health `HeartRateVariabilitySDNN` | ms, % |
 | Environmental exposure | 기상청 / AirKorea / 산림청 or a study's own logger, joined by time | °C, %, µg/m³, 0–1 greenness, forest flag |
 
 - **Oura API v2 publishes no blood-pressure endpoint.** The Oura app can show a
   nighttime BP trend derived from PPG, but it does not expose mmHg readings to
   third-party software. HEARTMETRIC therefore treats a cuff measurement as the
   only source of SBP/DBP, and uses the ring for HR/HRV/sleep timing.
-- Apple Health writes HRV as **SDNN** (`HeartRateVariabilitySDNN`). RMSSD is
-  what Oura reports. The two are not interchangeable; HEARTMETRIC labels which
-  one is present instead of converting between them.
+- Apple Health's default export writes HRV as **SDNN**
+  (`HeartRateVariabilitySDNN`). **RMSSD and pNN50 are computed here only when a
+  beat-to-beat (RRI) file is supplied** — never derived from an SDNN summary.
+  SDNN measured over a device window and SDNN computed over our epoch are also
+  different quantities and are not compared.
+- **Galaxy Watch blood pressure requires a cuff calibration.** A watch BP value
+  is shown only when the file names it as calibrated, and it is labelled apart
+  from a cuff reading; it is not a substitute for one.
+- **RRI cleaning is stated, not hidden.** The interval column is detected by
+  name (`rri`, `rr_ms`, `ibi`, `nn`, `beat_interval` …), the unit from the
+  median (< 10 → seconds, ×1000), and intervals outside 300–2000 ms or changing
+  by more than 20 % from the previous kept interval are removed. Removed beats
+  never enter a successive difference, and `artifact_pct` is exported per epoch.
+  An epoch with fewer than 20 usable intervals is skipped, not reported as HRV.
 - Nightly Oura aggregates are placed at 03:00 local time of their `day`. No
   per-beat data is reconstructed.
 - **Time alignment never moves a value.** `align.align_streams` joins separate
@@ -50,8 +63,11 @@ HEARTMETRIC does **not** obtain blood pressure from a ring or a watch.
 ## 2. No affiliation
 
 HEARTMETRIC is an independent research project. It is **not affiliated with,
-endorsed by, or sponsored by Oura Health Oy, Apple Inc., or any cuff
-manufacturer**. Product names are used only to describe file formats.
+endorsed by, or sponsored by Apple Inc., Samsung Electronics, Oura Health Oy, or
+any cuff or wearable manufacturer**. Product names are used only to describe
+file formats. `web/vendor/xlsx.full.min.js` is the SheetJS community build
+(0.20.3) vendored so the workbench can read a workbook offline; its own licence
+applies to that file.
 
 ## 3. Synthetic demonstration data
 
@@ -61,7 +77,27 @@ no scraped measurement is used anywhere in this repository. The generator
 embeds assumed effect sizes (a forest walk lowers SBP by a few mmHg in the
 simulation); those assumptions are illustrative and are **not** findings.
 
-## 4. Mixed-model boundary (v0.4)
+## 4. R-R interval boundary (v0.5)
+
+`rri.aggregate` turns a beat-to-beat column into HRV epochs. The definitions
+follow the Task Force of the ESC/NASPE (1996) and Shaffer & Ginsberg (2017); the
+choices that are ours, not theirs, are listed here:
+
+- **Epoch length** is 300 s by default. SDNN grows with the window, so values
+  from different epoch lengths are not compared.
+- **Artifact rules** (300–2000 ms, >20 % successive change) are a cleaning
+  convention for a series, not a diagnosis. A high `artifact_pct` is a signal
+  quality warning; nothing is interpolated back in.
+- **Relative time** is used when a file has no timestamp: the axis is the
+  cumulative sum of intervals from a fixed base (2000-01-01), and the bundle
+  says `time_base: "relative"`. The resulting epoch timestamps are positions on
+  that synthetic axis, not clock time.
+- **A session break is a new epoch**: five seconds without a beat ends an epoch,
+  so two separate sittings are not averaged into one 5-minute row.
+- `pnn50` depends on a fixed 50 ms threshold and is sensitive to any artifact
+  that survives; read it beside `artifact_pct`, not alone.
+
+## 5. Mixed-model boundary (v0.4)
 
 `mixed.mixed_effects` fits a **random-intercept** model: one stable offset per
 subject, no random slope. It accounts for repeated measures by the same person
@@ -81,14 +117,14 @@ subject, no random slope. It accounts for repeated measures by the same person
 - Per-subject slopes (`subject_slopes`) are exploratory: one person's line, with
   a median split that is a descriptive cut, not a clinical sensitive group.
 
-## 5. Not a medical device
+## 6. Not a medical device
 
 HEARTMETRIC is a research and self-tracking tool. It does not diagnose,
 treat, cure or prevent any disease, and no index it computes (nocturnal
 dipping category, HRV recovery index, environmental stress index) is a clinical
 threshold. A validated cuff measurement and a clinician remain the reference.
 
-## 6. Privacy
+## 7. Privacy
 
 The in-browser workbench parses and analyses files locally: nothing is
 uploaded, there is no analytics script, and no file leaves the page. The
@@ -97,10 +133,10 @@ on and stores nothing. Health data is special-category personal data under
 GDPR Art. 9 and Korean 개인정보 보호법; a study that collects it needs IRB
 approval and a de-identification plan before HEARTMETRIC is pointed at it.
 
-## 7. Citation
+## 8. Citation
 
     FEI · HEL Lab, Gyeongsang National University. (2026).
-    HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.4.0) [Software].
+    HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.5.0) [Software].
     https://github.com/sunbear5020/heartmetric
 
 Contact: bkim5020@gnu.ac.kr

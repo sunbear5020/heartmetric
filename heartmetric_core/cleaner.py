@@ -26,6 +26,7 @@ PHYSIOLOGICAL_RANGES: Dict[str, tuple[float, float]] = {
     "hr": (25.0, 220.0),
     "rmssd": (1.0, 300.0),
     "sdnn": (1.0, 400.0),
+    "pnn50": (0.0, 100.0),
     "temp_c": (-40.0, 55.0),
     "humidity_pct": (0.0, 100.0),
     "pm25": (0.0, 1000.0),

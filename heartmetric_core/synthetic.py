@@ -18,6 +18,7 @@ from typing import Any, Dict, List
 import numpy as np
 import pandas as pd
 
+from . import schema
 from .schema import CONDITION, FLAGS, NOTES, SOURCE, STANDARD_COLUMNS, SUBJECT, TIMESTAMP
 
 DEFAULT_START = "2026-05-06"
@@ -169,7 +170,7 @@ def generate(
         # A forest day carries a small effect into the next morning.
         carryover = -2.4 * 0.6 if condition == "forest" else 0.6
 
-    frame = pd.DataFrame(rows)[list(STANDARD_COLUMNS)]
+    frame = schema.ensure_columns(pd.DataFrame(rows))
 
     if include_anomalies and len(frame) >= 21:
         # 1) a device reading of zero (should be removed by the range check)

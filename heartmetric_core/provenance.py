@@ -62,6 +62,14 @@ REFERENCES: Dict[str, str] = {
     "DOI 10.1111/j.2041-210x.2012.00261.x",
     "bates_lme4": "Bates, D., Mächler, M., Bolker, B. & Walker, S. (2015). Fitting linear mixed-effects models "
     "using lme4. Journal of Statistical Software 67(1):1–48. DOI 10.18637/jss.v067.i01",
+    "task_force_1996": "Task Force of the European Society of Cardiology and the North American Society of "
+    "Pacing and Electrophysiology (1996). Heart rate variability: standards of measurement, physiological "
+    "interpretation, and clinical use. Circulation 93(5):1043–1065",
+    "shaffer_2017": "Shaffer, F. & Ginsberg, J. P. (2017). An Overview of Heart Rate Variability Metrics and "
+    "Norms. Frontiers in Public Health 5:258. DOI 10.3389/fpubh.2017.00258",
+    "rri_screen": "R-R screening convention used here: a 300–2000 ms plausible window, and a successive change "
+    "larger than 20 % of the previous kept interval treated as an artifact candidate (ectopic / missed-beat "
+    "screen). It is a laboratory convention for cleaning a series, not a diagnosis",
 }
 
 METHODOLOGY: Dict[str, Dict[str, Any]] = {
@@ -70,10 +78,10 @@ METHODOLOGY: Dict[str, Dict[str, Any]] = {
         "label": "수축기 혈압 (SBP)",
         "unit": "mmHg",
         "kind": "measured",
-        "device": "cuff blood-pressure monitor (Apple Health export or CSV)",
+        "device": "cuff blood-pressure monitor (Apple Health export, CSV or Excel)",
         "formula": None,
         "reference": None,
-        "boundary": "커프 측정만이 혈압의 근거입니다. Oura Ring과 Oura API v2는 mmHg 혈압을 제공하지 않으므로 링에서 혈압을 읽지 않습니다.",
+        "boundary": "커프 측정이 혈압의 1차 근거입니다. Galaxy Watch의 혈압은 커프 혈압계로 보정(calibration)해야 표시되는 값이므로, 보정된 워치 BP가 파일에 명시된 경우에만 커프와 구분해 함께 읽습니다. Oura Ring은 mmHg 혈압을 제공하지 않습니다.",
     },
     "dbp": {
         "label": "이완기 혈압 (DBP)",
@@ -88,7 +96,7 @@ METHODOLOGY: Dict[str, Dict[str, Any]] = {
         "label": "심박수 (HR)",
         "unit": "bpm",
         "kind": "measured",
-        "device": "wearable (Oura · Apple Watch) or CSV",
+        "device": "wearable (Apple Watch · Galaxy Watch · Oura legacy) or CSV/Excel",
         "formula": None,
         "reference": None,
         "boundary": "기기별 평균 구간이 다릅니다(야간 평균·안정 심박·순간 심박). 어떤 평균인지 파일의 열 이름으로만 판단합니다.",
@@ -97,19 +105,28 @@ METHODOLOGY: Dict[str, Dict[str, Any]] = {
         "label": "HRV — RMSSD",
         "unit": "ms",
         "kind": "measured",
-        "device": "Oura (average_hrv) or CSV",
+        "device": "Oura legacy aggregate (average_hrv), Galaxy Watch / Samsung Health or a computed RRI epoch",
         "formula": None,
         "reference": "RMSSD = √(mean of squared successive R-R differences)",
-        "boundary": "Oura는 RMSSD를, Apple Health는 SDNN을 보고합니다. 두 값을 서로 변환하지 않습니다.",
+        "boundary": "Apple Health 기본 내보내기는 SDNN을 주로 기록하므로 RMSSD는 RRI 원시 파일이 있을 때만 계산됩니다. Oura의 RMSSD와 Apple의 SDNN은 서로 다른 양이며 변환하지 않습니다.",
     },
     "sdnn": {
         "label": "HRV — SDNN",
         "unit": "ms",
         "kind": "measured",
-        "device": "Apple Health (HKQuantityTypeIdentifierHeartRateVariabilitySDNN)",
+        "device": "Apple Health (HKQuantityTypeIdentifierHeartRateVariabilitySDNN) or a computed RRI epoch",
         "formula": None,
         "reference": "SDNN = standard deviation of N-N intervals",
-        "boundary": "SDNN과 RMSSD는 서로 다른 양이고 기록 구간도 다릅니다. 한쪽이 없으면 그 사실을 표시하고 다른 쪽으로 대체하지 않습니다.",
+        "boundary": "Apple Health가 기록하는 SDNN은 기기가 정한 구간의 요약값이고, RRI에서 계산한 SDNN은 우리가 정한 epoch의 값입니다. 구간이 다르면 같은 이름이라도 다른 수치이므로 함께 비교하지 않습니다.",
+    },
+    "pnn50": {
+        "label": "HRV — pNN50",
+        "unit": "%",
+        "kind": "measured",
+        "device": "Kubios / HRV app report, or a computed RRI epoch",
+        "formula": None,
+        "reference": "pNN50 = share of successive N-N differences larger than 50 ms",
+        "boundary": "기기가 보고한 pNN50과 RRI에서 계산한 pNN50은 정제 규칙과 구간이 다를 수 있습니다. RRI 경로의 값은 50 ms 문턱에 민감하므로 아티팩트 제거 비율과 함께 읽으세요.",
     },
     "temp_c": {
         "label": "기온",
@@ -174,7 +191,82 @@ METHODOLOGY: Dict[str, Dict[str, Any]] = {
         "reference": None,
         "boundary": "활동량 보정 변수로만 쓰이며 심혈관 지표가 아닙니다.",
     },
+    "rri": {
+        "label": "R-R 간격 원시값 (RRI / IBI)",
+        "unit": "ms (파일이 초 단위면 ×1000)",
+        "kind": "measured",
+        "device": "Apple Watch beat-to-beat 내보내기 · Samsung Health / Galaxy Watch · Polar H10 · "
+        "Garmin · Movesense · Kubios",
+        "formula": None,
+        "reference": REFERENCES["task_force_1996"],
+        "boundary": "박동 사이 간격의 원시값입니다. 앱이 보여주는 HRV 요약(예: Apple 건강의 SDNN)과는 다른 층위이고, 원시 파일이 있을 때만 RMSSD·SDNN·pNN50을 여기서 직접 계산합니다. 기기가 간격을 버리고 평균만 저장했다면 이 값은 존재하지 않습니다.",
+    },
     # ------------------------------------------------------------- derived
+    "rri_unit": {
+        "label": "RRI 단위 자동 감지",
+        "unit": "s → ms (×1000) 또는 ms",
+        "kind": "derived",
+        "device": None,
+        "formula": "median(RRI) < 10 → 초로 보고 ×1000; 그 외는 ms (사람의 박동 간격은 0.4–2.0 s)",
+        "reference": None,
+        "boundary": "중앙값 하나로 정하는 규칙입니다. 감지된 단위와 배율은 경고와 번들에 기록되며, 파일에 단위 열이 있으면 그 표기를 우선 확인하세요.",
+    },
+    "rri_artifact_filter": {
+        "label": "RRI 아티팩트 정제",
+        "unit": "ms · %",
+        "kind": "derived",
+        "device": None,
+        "formula": "300 ms 미만 또는 2000 ms 초과 제거 · 직전 유지 간격 대비 20% 초과 변화는 아티팩트 후보로 제외 · "
+        "제거 비율 artifact_pct = 제거 수 / 전체 간격 수 × 100",
+        "reference": REFERENCES["rri_screen"],
+        "boundary": "생리적으로 불가능한 값과 이소성·누락 박동을 거르는 규칙입니다. 제거된 간격은 RMSSD·pNN50의 연속 차분에 쓰지 않아 인위적인 큰 차이를 만들지 않습니다. 제거 비율이 높은 epoch는 그 자체로 신호 품질 경고이며, 값을 보간해 채우지 않습니다.",
+    },
+    "rmssd_from_rri": {
+        "label": "HRV — RMSSD (RRI에서 산출)",
+        "unit": "ms",
+        "kind": "derived",
+        "device": None,
+        "formula": "RMSSD = √(mean(ΔNN²)) · ΔNN은 인접하게 유지된 NN 간격의 차이만 사용",
+        "reference": f"{REFERENCES['task_force_1996']} · {REFERENCES['shaffer_2017']}",
+        "boundary": "박동 단위 원시값에서만 계산되는 파생 지표입니다. epoch 길이가 짧거나(수십 초) 유효 간격이 적으면 값이 불안정하므로 최소 간격 수를 두고 그 미만 epoch는 건너뜁니다.",
+    },
+    "sdnn_from_rri": {
+        "label": "HRV — SDNN (RRI에서 산출)",
+        "unit": "ms",
+        "kind": "derived",
+        "device": None,
+        "formula": "SDNN = 표준편차(NN), ddof = 1",
+        "reference": REFERENCES["task_force_1996"],
+        "boundary": "SDNN은 기록 구간 길이에 따라 커지므로 epoch 길이가 다른 값과 직접 비교하지 않습니다. Apple Health가 기기에서 계산한 SDNN과도 구간이 달라 같은 수치로 읽지 않습니다.",
+    },
+    "pnn50_from_rri": {
+        "label": "HRV — pNN50 (RRI에서 산출)",
+        "unit": "%",
+        "kind": "derived",
+        "device": None,
+        "formula": "pNN50 = |ΔNN| > 50 ms 인 인접 차분의 비율 × 100",
+        "reference": REFERENCES["task_force_1996"],
+        "boundary": "50 ms라는 고정 문턱에 의존하는 지표라, 아티팩트가 남아 있으면 크게 흔들립니다. 정제 후에도 제거 비율이 높은 epoch의 pNN50은 신뢰하지 마세요.",
+    },
+    "hr_from_rri": {
+        "label": "평균 심박수 (RRI에서 산출)",
+        "unit": "bpm",
+        "kind": "derived",
+        "device": None,
+        "formula": "mean HR = 60000 / mean(NN)",
+        "reference": None,
+        "boundary": "간격 평균의 역수이므로 간격 평균과 같은 epoch에서만 유효합니다. 워치가 보고하는 순간 심박·안정 심박과는 다른 평균입니다.",
+    },
+    "rri_epoch": {
+        "label": "RRI epoch 집계",
+        "unit": "epoch (기본 300초)",
+        "kind": "derived",
+        "device": None,
+        "formula": "첫 박동을 기준으로 epoch = floor((t − t0) / 300 s) · 타임스탬프가 없으면 RRI 누적합으로 상대 시간축을 만들어 같은 규칙 적용 · "
+        "유효 간격 min_intervals(기본 20) 미만 epoch는 제외하고 사유를 기록",
+        "reference": REFERENCES["shaffer_2017"],
+        "boundary": "집계 창은 우리가 고른 값입니다. 5분 표준 단문기록(short-term) 관례를 기본으로 두었지만, 수면·운동 구간을 나누려면 같은 파일을 다른 epoch로 다시 집계해 비교해야 합니다.",
+    },
     "map": {
         "label": "평균동맥압 (MAP)",
         "unit": "mmHg",

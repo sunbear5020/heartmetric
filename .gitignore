@@ -13,6 +13,8 @@ venv/
 htmlcov/
 .DS_Store
 *.xlsx
+!examples/streams/watch_rri.xlsx
 examples/*.xlsx
+!examples/streams/watch_rri.xlsx
 *.log
 .env

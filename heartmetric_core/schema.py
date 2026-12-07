@@ -41,6 +41,7 @@ METRIC_COLUMNS: List[str] = [
     "hr",
     "rmssd",
     "sdnn",
+    "pnn50",
     "temp_c",
     "humidity_pct",
     "pm25",
@@ -110,6 +111,10 @@ ALIASES: Dict[str, List[str]] = {
         "알엠에스에스디", "심박변이도", "에이치알브이",
     ],
     "sdnn": ["sdnn", "sdnn ms", "sdnnms", "hrv sdnn", "심박변이도sdnn"],
+    "pnn50": [
+        "pnn50", "pnn 50", "pnn50 pct", "pnn50 percent", "pnni50", "nn50 pct", "nn50 percent",
+        "nn50", "pnn50%", "심박변이도pnn50",
+    ],
     "temp_c": [
         "temp", "temperature", "temp c", "tempc", "air temp", "airtemperature",
         "ambient temperature", "기온", "온도", "기온c",
@@ -158,6 +163,9 @@ METRIC_NAME_MAP: Dict[str, str] = {
     "heartratevariabilitysdnn": "sdnn",
     "sdnn": "sdnn",
     "hkquantitytypeidentifierheartratevariabilitysdnn": "sdnn",
+    "pnn50": "pnn50",
+    "pnni50": "pnn50",
+    "nn50": "pnn50",
     "stepcount": "steps",
     "steps": "steps",
     "hkquantitytypeidentifierstepcount": "steps",
@@ -273,6 +281,16 @@ def normalize_condition(value: object) -> str | None:
     if key in _CONDITION_LOOKUP:
         return _CONDITION_LOOKUP[key]
     return text.lower().replace(" ", "_")
+
+
+def ensure_columns(frame):
+    """Return the frame with every standard column present (missing ones as NA)."""
+    import pandas as pd
+
+    for column in STANDARD_COLUMNS:
+        if column not in frame.columns:
+            frame[column] = pd.NA
+    return frame[list(STANDARD_COLUMNS)]
 
 
 def empty_frame():

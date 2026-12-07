@@ -42,8 +42,8 @@ def bundle(cohort):
 
 
 def test_version_and_schema_bumped():
-    assert __version__ == "0.4.0"
-    assert SCHEMA_VERSION == "0.4.0"
+    assert __version__ == "0.5.0"
+    assert SCHEMA_VERSION == "0.5.0"
 
 
 def test_provenance_lists_the_v04_indicators():
@@ -210,8 +210,8 @@ def test_subject_slopes_need_three_points():
 
 
 def test_bundle_carries_the_v04_blocks(bundle):
-    assert bundle["meta"]["schema_version"] == "0.4.0"
-    assert bundle["methodology"]["version"] == "0.4.0"
+    assert bundle["meta"]["schema_version"] == "0.5.0"
+    assert bundle["methodology"]["version"] == "0.5.0"
     block = bundle["mixed_effects"]
     assert block["available"] and block["primary"] == "sbp ~ condition"
     assert len(block["models"]) >= 8
@@ -258,8 +258,8 @@ def test_api_health_lists_the_feature():
     from api.server import app
 
     payload = TestClient(app).get("/api/health").json()
-    assert payload["version"] == "0.4.0"
-    assert payload["schema_version"] == "0.4.0"
+    assert payload["version"] == "0.5.0"
+    assert payload["schema_version"] == "0.5.0"
     for feature in ("mixed_effects", "icc", "nakagawa_r2", "within_subject_z", "subject_slopes"):
         assert feature in payload["features"]
 

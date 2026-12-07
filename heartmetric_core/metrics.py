@@ -325,7 +325,7 @@ def summarize(frame: pd.DataFrame) -> Dict[str, Any]:
         if TIMESTAMP in frame.columns
         else 0,
     }
-    for column in ("sbp", "dbp", "hr", "rmssd", "sdnn", "pp", "map", "pm25", "temp_c", "green_index"):
+    for column in ("sbp", "dbp", "hr", "rmssd", "sdnn", "pnn50", "pp", "map", "pm25", "temp_c", "green_index"):
         series = _series(frame, column).dropna()
         if not len(series):
             values[column] = None
@@ -363,7 +363,9 @@ def condition_summary(
     """Mean (and SD) of each metric per condition."""
     if frame is None or frame.empty or by not in frame.columns:
         return pd.DataFrame()
-    metrics = list(metrics or ["sbp", "dbp", "map", "pp", "hr", "rmssd", "sdnn", "pm25", "temp_c"])
+    metrics = list(
+        metrics or ["sbp", "dbp", "map", "pp", "hr", "rmssd", "sdnn", "pnn50", "pm25", "temp_c"]
+    )
     metrics = [m for m in metrics if m in frame.columns]
     if not metrics:
         return pd.DataFrame()
@@ -398,7 +400,7 @@ def daily_table(frame: pd.DataFrame) -> pd.DataFrame:
     if working.empty:
         return pd.DataFrame()
     aggregations: Dict[str, str] = {}
-    for column in ("sbp", "dbp", "map", "pp", "hr", "rmssd", "sdnn", "pm25", "temp_c", "green_index"):
+    for column in ("sbp", "dbp", "map", "pp", "hr", "rmssd", "sdnn", "pnn50", "pm25", "temp_c", "green_index"):
         if column in working.columns:
             aggregations[column] = "mean"
     grouped = working.groupby("date", as_index=False).agg(aggregations)
@@ -449,7 +451,7 @@ def time_series(frame: pd.DataFrame) -> List[Dict[str, Any]]:
     if frame is None or frame.empty:
         return []
     columns = [
-        TIMESTAMP, SUBJECT, CONDITION, "sbp", "dbp", "map", "pp", "hr", "rmssd", "sdnn",
+        TIMESTAMP, SUBJECT, CONDITION, "sbp", "dbp", "map", "pp", "hr", "rmssd", "sdnn", "pnn50",
         "pm25", "temp_c", "green_index", "env_load", FLAGS,
         "sbp_wsz", "dbp_wsz", "hr_wsz", "rmssd_wsz", "sdnn_wsz", "env_load_wsz",
     ]

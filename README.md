@@ -1,19 +1,46 @@
-# HEARTMETRIC Core (v0.4.0)
+# HEARTMETRIC Core (v0.5.0)
 
 **Environmental Cardiovascular Response Platform**
 Blood Pressure · Heart Rate · HRV · Environmental Exposure
 
 경상국립대학교 **FEI · HEL Lab**이 만든 클린룸(Clean-room) MIT 오픈소스 연구 엔진입니다.
-커프 혈압(Apple Health export) · 웨어러블 심박/HRV(Oura, Apple Watch) · 환경 노출
-(기온 · PM2.5 · 녹지/산림)을 **하나의 표준 테이블**로 결합해, 도시 가로와 산림치유
-조건의 심혈관 반응을 같은 방법으로 계산하고 비교합니다.
+**Apple Watch · Galaxy Watch**의 박동 간격(RRI) 원시 데이터와 **엑셀(.xlsx · .xls)** 파일,
+커프 혈압(Apple Health export · CSV · Excel), 환경 노출(기온 · PM2.5 · 녹지/산림)을
+**하나의 표준 테이블**로 결합해, 도시 가로와 산림치유 조건의 심혈관 반응을 같은 방법으로
+계산하고 비교합니다.
 
 > 100% 합성 데모 데이터 · 외부 전송 없음(브라우저 워크벤치) · MIT
-> Oura · Apple 비제휴 독립 프로젝트
+> Apple · Samsung · Oura 비제휴 독립 프로젝트
 
 ```
 pip install -e .
 python -m heartmetric_core --demo -o report.xlsx
+```
+
+## v0.5.0에서 달라진 것
+
+| 영역 | v0.4.0 | v0.5.0 |
+| --- | --- | --- |
+| 중심 기기 | Oura Ring 중심 안내 | **Apple Watch · Samsung Galaxy Watch 중심**, RRI 지원 기기(Polar H10 · Garmin · Movesense · Kubios). Oura는 선택적 레거시 입력 |
+| 입력 형식 | CSV · JSON · XML | **`.xlsx` · `.xlsm` · `.xls` 직접 읽기** — 시트 자동 선택, 머리글 행 자동 탐색(위 메타데이터 행 건너뜀) |
+| RRI 원시값 | 없음(기기가 보고한 HRV 요약만) | **`rri` 모듈** — `rri`·`rr_ms`·`ibi`·`nn` 등 간격 열 자동 감지, 단위 자동(중앙값 < 10 → 초, ×1000), 300–2000 ms·>20 % 급변 아티팩트 정제, **epoch별 RMSSD · SDNN · pNN50 · 평균 HR(60000/mean NN)** |
+| 표준 테이블 | 19열 | **`pnn50` 추가(20열)** — RRI 집계가 cleaner·비교표·혼합모형까지 같은 경로로 흐름 |
+| 내보내기 | schema `0.4.0`, 13시트 | **schema `0.5.0`**, **`RRISummary` 시트**(epoch별 간격 수·제거·HRV), README에 RRI 규칙, Markdown `2.1 R-R 간격 원시값 → HRV` 절 |
+| 워크벤치 | 혼합효과모형 패널 | **브라우저 내 엑셀 파싱(SheetJS 로컬 벤더)** + **RRI → HRV 패널**(단위·아티팩트·epoch 표), **워치 RRI 데모·샘플 .xlsx/.csv 내려받기** |
+| 검증 | 140 | **170** pytest + `tests/web_smoke.py` — **같은 RRI 엑셀 파일로 Python ↔ JS 수치 일치** 확인 |
+
+### RRI 정의 (rri.py)
+
+```
+단위   median(RRI) < 10 → 초로 보고 ×1000, 그 외 ms      (감지 결과를 경고·번들에 기록)
+정제   300 ms 미만 · 2000 ms 초과 제거
+       직전 유지 간격 대비 20 % 초과 변화는 아티팩트 후보로 제외 (연쇄 제거 없음)
+       제거된 간격은 연속 차분에 쓰지 않음 → RMSSD·pNN50이 인위적으로 커지지 않음
+집계   첫 박동에서 300초가 지나거나 5초 넘게 박동이 없으면 새 epoch
+       유효 간격 20개 미만 epoch는 건너뛰고 사유 기록
+지표   RMSSD = √(mean(ΔNN²)) · SDNN = SD(NN, ddof=1)
+       pNN50 = |ΔNN| > 50 ms 비율 × 100 · mean HR = 60000 / mean(NN)
+근거   Task Force ESC/NASPE (1996) · Shaffer & Ginsberg (2017)
 ```
 
 ## v0.4.0에서 달라진 것
@@ -59,16 +86,18 @@ python -m heartmetric_core --demo -o report.xlsx
 
 | 스트림 | 출처 | 값 |
 | --- | --- | --- |
-| 혈압 SBP/DBP | **커프 혈압계** → Apple Health CSV/XML, 또는 아무 CSV | mmHg |
-| 심박수 | Oura · Apple Watch export (CSV/JSON), Apple Health XML | bpm |
-| HRV | Oura `average_hrv`(rMSSD), Apple Health `HRV SDNN` | ms |
+| 혈압 SBP/DBP | **커프 혈압계** → Apple Health CSV/XML, 또는 아무 CSV · Excel | mmHg |
+| 박동 간격 (RRI) | **Apple Watch 비트-투-비트 · Samsung Health / Galaxy Watch · Polar H10 · Garmin · Movesense · Kubios** (xlsx/xls/csv) | ms |
+| 심박수 | Apple Watch · Galaxy Watch · Oura(레거시) export, Apple Health XML | bpm |
+| HRV | RRI에서 산출한 RMSSD·SDNN·pNN50, Oura `average_hrv`(RMSSD), Apple Health `HRV SDNN` | ms, % |
 | 환경 노출 | 기상청 · 에어코리아 · 산림청 또는 연구 자체 로거 | °C, %, µg/m³, 녹지 0–1 |
 
-**Oura Ring은 mmHg 혈압을 제공하지 않습니다.** Oura API v2에는 혈압 엔드포인트가
-없고, 앱의 야간 BP 추세는 PPG 기반 추정치로 제3자 소프트웨어에 수치를 넘기지
-않습니다. 그래서 HEARTMETRIC은 **커프 측정만을 혈압의 근거로** 두고, 링/워치는
-심박·HRV·수면 시점을 담당하게 합니다. Apple Health는 HRV를 **SDNN**으로 저장하고
-Oura는 **RMSSD**를 보고하므로, 둘을 서로 변환하지 않고 어느 쪽이 있는지 표시합니다.
+**혈압의 1차 근거는 커프 측정입니다.** Apple Health 기본 내보내기는 HRV를 **SDNN**으로
+저장하므로, RMSSD · SDNN · pNN50의 직접 계산은 **박동 간격(RRI) 원시 파일**이 있을 때만
+가능합니다. **Galaxy Watch의 혈압**은 커프 혈압계로 **보정(calibration)**해야 표시되는
+값이므로, 보정된 워치 BP가 파일에 명시된 경우에만 커프와 구분해 함께 읽습니다.
+Oura Ring은 mmHg 혈압을 제공하지 않으므로(API v2에 혈압 엔드포인트 없음) 선택적
+레거시 입력으로만 남기고, RMSSD와 SDNN을 서로 변환하지 않습니다.
 
 자세한 경계와 비제휴 고지는 [`NOTICE.md`](NOTICE.md)에 있습니다.
 
@@ -79,7 +108,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[api,dev]"      # 엔진 + FastAPI + 테스트
 ```
 
-의존성은 `numpy` · `pandas` · `openpyxl` 뿐입니다(통계 함수는 자체 구현, SciPy 불필요).
+의존성은 `numpy` · `pandas` · `openpyxl`(xlsx) · `xlrd`(xls)뿐입니다(통계 함수는 자체 구현, SciPy 불필요).
 
 ## 3. 빠른 시작
 
@@ -143,6 +172,32 @@ python -m heartmetric_core -i export.xml -o apple_health.xlsx     # Apple Health
 python -m heartmetric_core -i oura_sleep.json -o oura.xlsx        # Oura API v2 응답
 ```
 
+### CLI — 워치 RRI 엑셀 (v0.5)
+
+```bash
+# Apple Watch / Galaxy Watch / Polar H10 / Kubios 간격 파일(xlsx · xls · csv)
+python -m heartmetric_core -i examples/streams/watch_rri.xlsx -o watch_hrv.xlsx
+
+# 같은 간격 파일을 아침 커프·환경 스트림과 결합
+python -m heartmetric_core \
+  -i examples/streams/watch_rri.xlsx \
+  -i examples/streams/watch_cuff.csv \
+  -i examples/streams/watch_environment.csv \
+  --merge --tolerance-minutes 30 -o watch_day.md
+```
+
+RRI 파일은 로더가 자동으로 감지합니다(`rri`, `rr`, `rr_ms`, `rr_interval`, `ibi`,
+`nn`, `beat_interval`, `rr_sec` …). 감지·집계 결과는 `result.rri`에 남습니다.
+
+```python
+from heartmetric_core import loader
+
+watch = loader.load_excel("examples/streams/watch_rri.xlsx")
+print(watch.rri["unit"], watch.rri["intervals_used"], watch.rri["artifacts"], watch.rri["epochs_kept"])
+# ms 1075 5 4
+print(watch.frame[["timestamp", "condition", "rmssd", "sdnn", "pnn50", "hr"]].head())
+```
+
 ### Python — 결합 + 대응표본 + 상관
 
 ```python
@@ -187,9 +242,9 @@ curl -X POST "localhost:8000/api/export?fmt=md" -F file=@my_export.csv -o report
 
 | Method | Path | 설명 |
 | --- | --- | --- |
-| GET | `/api/health` | 상태·버전·schema·features(혼합효과모형 포함) |
+| GET | `/api/health` | 상태·버전·schema·features(RRI·Excel·혼합효과모형 포함) |
 | GET | `/api/sample?days=14&seed=5020` | 합성 데모 레코드 |
-| GET | `/api/methodology` | 지표별 수식·단위·근거·경계(v0.4) |
+| GET | `/api/methodology` | 지표별 수식·단위·근거·경계(v0.5, RRI 포함) |
 | POST | `/api/analyze` | JSON records / multipart 파일 → 분석 번들 |
 | POST | `/api/export?fmt=xlsx\|csv\|json\|md` | 같은 입력 → 파일 다운로드 |
 
@@ -205,7 +260,7 @@ curl -X POST "localhost:8000/api/export?fmt=md" -F file=@my_export.csv -o report
 | `condition` | `urban` · `forest` · `rest` 등(한글 라벨 자동 변환) | — |
 | `sbp`, `dbp` | 수축기/이완기 혈압 | mmHg |
 | `hr` | 심박수 | bpm |
-| `rmssd`, `sdnn` | HRV | ms |
+| `rmssd`, `sdnn`, `pnn50` | HRV (RRI에서 산출 가능) | ms, % |
 | `temp_c`, `humidity_pct` | 기온·습도 | °C, % |
 | `pm25`, `pm10` | 미세먼지 | µg/m³ |
 | `green_index` | 녹지지수(0–1, 0–100 스케일은 자동 변환) | — |
@@ -339,7 +394,7 @@ t 분포와 정규화 불완전 베타 함수는 직접 구현했고, SciPy가 �
   환경 상관 / 스트림 타임라인 갭 맵 / **혼합효과모형·피험자별 민감도** / 조건별 평균 /
   지표 정의와 경계. 표와 근거 구분(measured·derived·exploratory)을 그대로 담습니다.
 - **CSV** — 표준 테이블(UTF-8 BOM, Excel에서 한글 바로 열림) 또는 시트별 폴더
-- **JSON** — `schema_version: "0.4.0"` 번들: 파라미터, 표본 수, 경고, 정렬 보고,
+- **JSON** — `schema_version: "0.5.0"` 번들 · `rri` 블록: 파라미터, 표본 수, 경고, 정렬 보고,
   `timeline_gap_map`, 다중 비교(BH q · Holm p · 가족 크기), **`mixed_effects`(모형·β·ICC·R²)**,
   **`subject_slopes`**, **`within_subject`**, 행별 `*_wsz`, 통계 결과, 지표 정의 전체.
   재현에 필요한 것이 모두 들어 있습니다.
@@ -361,7 +416,7 @@ t 분포와 정규화 불완전 베타 함수는 직접 구현했고, SciPy가 �
 - **환경 산점도**: PM2.5·녹지·기온·습도·환경부하 × SBP/DBP/HR/RMSSD/SDNN, 회귀선과
   r · ρ · 기울기 p 표시
 - **지표 정의 패널**: 실측 / 파생 / 탐색 구분과 수식·경계
-- **내보내기**: 정리된 CSV · JSON 번들(schema 0.4.0) · Markdown 리포트(8장)
+- **내보내기**: 정리된 CSV · JSON 번들(schema 0.5.0) · Markdown 리포트(8장)
 - 100% 브라우저 로컬 실행. 파일은 페이지를 떠나지 않습니다.
 - 엔진과 같은 정의를 JavaScript로 옮겨 두어 같은 파일·같은 허용 오차에서 같은 수치가 나옵니다.
 
@@ -401,7 +456,7 @@ MIT License · Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National University
 
 ```
 FEI · HEL Lab, Gyeongsang National University. (2026).
-HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.4.0) [Software].
+HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.5.0) [Software].
 https://github.com/sunbear5020/heartmetric
 ```
 

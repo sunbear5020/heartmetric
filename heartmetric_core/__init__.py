@@ -5,7 +5,21 @@ pressure, wearable heart rate / HRV, and environmental exposure — onto one
 standard table so that the same analysis can be reproduced from a notebook, an
 API call or the in-browser workbench.
 
-v0.4.0 asks the question every repeated-measures study has to answer before a
+v0.5.0 moves the workbench from a ring to the watches a study team actually
+wears, and from a reported HRV number to the raw intervals behind it:
+
+* ``rri`` — R-R interval files (Apple Watch beat-to-beat export, Samsung Health /
+  Galaxy Watch, Polar H10, Garmin, Movesense, Kubios): unit detection (s / ms),
+  the 300–2000 ms and >20 % successive-change artifact screen, fixed epochs
+  (default 5 min) and RMSSD · SDNN · pNN50 · mean HR computed from the intervals
+  themselves;
+* ``loader.load_excel`` — ``.xlsx`` / ``.xlsm`` / ``.xls`` read directly, with
+  automatic sheet and header-row discovery (metadata above the header is
+  skipped) and R-R interval detection in CSV as well;
+* ``pnn50`` is now part of the standard table, so an RRI import flows through the
+  same cleaner, comparison table, workbook (``RRISummary`` sheet) and report.
+
+v0.4.0 asked the question every repeated-measures study has to answer before a
 p-value means anything: are those rows independent people or the same people
 measured again?
 
@@ -50,19 +64,24 @@ v0.2.0 added what a real study needs before a number can be trusted:
 * ``exporter.to_markdown`` — a reproducible Markdown report beside the Excel
   workbook and the ``schema_version``-tagged JSON bundle.
 
-Hardware boundary: Oura Ring does not provide mmHg blood pressure through its
-API (Oura API v2 has no blood-pressure endpoint), so HEARTMETRIC never pretends
-to read BP from a ring. Cuff BP comes from an Apple Health export or any CSV;
-the ring/watch contributes HR and HRV. Apple Health reports HRV as SDNN, Oura as
-RMSSD: the two are never converted into one another. HEARTMETRIC is an
-independent project and is not affiliated with Oura Health Oy or Apple Inc.
+Hardware boundary: HEARTMETRIC reads blood pressure from a **cuff** monitor (or
+a watch reading that is explicitly labelled as cuff-calibrated). Apple Watch and
+Samsung Galaxy Watch report HRV differently: an Apple Health default export
+carries SDNN, and RMSSD · SDNN · pNN50 are computed here only when a
+beat-to-beat (RRI) file is supplied. The Galaxy Watch blood-pressure feature
+needs a cuff calibration, so its mmHg is never treated as a substitute for a
+cuff reading. Oura Ring remains readable as an optional legacy input (a nightly
+RMSSD aggregate) but is no longer the centre of the workbench. Apple Health and
+Oura report different HRV quantities: they are never converted into one
+another. HEARTMETRIC is an independent project, not affiliated with Apple Inc.,
+Samsung Electronics, Oura Health Oy or any device maker.
 
 License: MIT · Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National University
 """
 
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from . import (  # noqa: E402
     align,
@@ -73,6 +92,7 @@ from . import (  # noqa: E402
     mixed,
     pipeline,
     provenance,
+    rri,
     stats,
     synthetic,
 )
@@ -93,7 +113,14 @@ from .exporter import (  # noqa: E402
     to_json,
     to_markdown,
 )
-from .loader import load_any, load_csv, load_file, load_json, merge  # noqa: E402
+from .loader import (  # noqa: E402
+    load_any,
+    load_csv,
+    load_excel,
+    load_file,
+    load_json,
+    merge,
+)
 from .metrics import (  # noqa: E402
     environmental_load,
     environmental_stress_index,
@@ -122,6 +149,14 @@ from .mixed import (  # noqa: E402
     within_subject_z,
 )
 from .provenance import METHODOLOGY, REFERENCES, methodology  # noqa: E402
+from .rri import (  # noqa: E402
+    RRIResult,
+    aggregate_rri_epochs,
+    filter_artifacts,
+    find_rri_column,
+    hrv_metrics,
+    rri_frame,
+)
 from .schema import STANDARD_COLUMNS  # noqa: E402
 from .stats import (  # noqa: E402
     adjust_p_values,
@@ -168,7 +203,15 @@ __all__ = [
     "load_csv",
     "load_file",
     "load_json",
+    "load_excel",
     "merge",
+    "rri",
+    "RRIResult",
+    "aggregate_rri_epochs",
+    "filter_artifacts",
+    "find_rri_column",
+    "hrv_metrics",
+    "rri_frame",
     "align",
     "align_streams",
     "align_files",
@@ -238,7 +281,11 @@ def about() -> dict:
         "schema_version": SCHEMA_VERSION,
         "license": "MIT",
         "copyright": "Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National University",
-        "affiliation": "Independent open-source project; not affiliated with Oura Health Oy or Apple Inc.",
-        "blood_pressure_source": "cuff reading exported from Apple Health (or any CSV/JSON); "
-        "Oura API v2 exposes no blood-pressure endpoint",
+        "affiliation": "Independent open-source project; not affiliated with Apple Inc., "
+        "Samsung Electronics, Oura Health Oy or any device maker.",
+        "blood_pressure_source": "cuff reading exported from Apple Health (or any CSV/JSON/Excel); "
+        "a watch BP value is accepted only when the file names it as cuff-calibrated",
+        "hrv_source": "Apple Watch / Galaxy Watch / Polar / Garmin / Movesense / Kubios. "
+        "RMSSD·SDNN·pNN50 are computed from a beat-to-beat (RRI) file; an Apple Health "
+        "default export carries SDNN only",
     }

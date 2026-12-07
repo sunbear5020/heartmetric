@@ -14,11 +14,11 @@ from .schema import CONDITION, SUBJECT, TIMESTAMP
 
 #: Version of the exported bundle format (independent of the package version so a
 #: reader can tell a schema change from a feature addition).
-SCHEMA_VERSION = "0.4.0"
+SCHEMA_VERSION = "0.5.0"
 
 #: Metrics compared between conditions. They are tested as one family, so the
 #: exported table carries BH-FDR q-values and Holm-adjusted p beside the raw p.
-DEFAULT_METRICS = ["sbp", "dbp", "map", "pp", "hr", "rmssd", "sdnn", "env_load"]
+DEFAULT_METRICS = ["sbp", "dbp", "map", "pp", "hr", "rmssd", "sdnn", "pnn50", "env_load"]
 
 
 def _json_safe(value: Any) -> Any:
@@ -181,6 +181,11 @@ def analyze_loaded(
         **kwargs,
     )
     bundle["loader"] = result.summary()
+    if result.rri is not None:
+        bundle["rri"] = result.rri
+        bundle["meta"]["rri"] = {
+            key: value for key, value in result.rri.items() if key != "rows"
+        }
     bundle["warnings"] = list(dict.fromkeys(result.warnings + bundle["quality"].get("warnings", [])))
     return bundle
 
