@@ -3210,9 +3210,9 @@
       ['평균 pNN50', fmt(mean((summary.rows || []).map((row) => row.pnn50).filter(Number.isFinite)), 2), '%'],
     ];
     kpis.innerHTML = tiles.map(([label, value, unit]) => `
-      <div class="mixed-kpi"><span class="mixed-kpi-label">${escapeHtml(label)}</span>
-      <span class="mixed-kpi-value">${escapeHtml(String(value))}</span>
-      <span class="mixed-kpi-note">${escapeHtml(String(unit))}</span></div>`).join('');
+      <div class="mixed-kpi"><span class="kpi-label">${escapeHtml(label)}</span>
+      <span class="kpi-value">${escapeHtml(String(value))}</span>
+      <span class="kpi-note">${escapeHtml(String(unit))}</span></div>`).join('');
     note.textContent = (summary.warnings || []).join(' · ') || 'RRI에서 계산한 값입니다.';
     if (!summary.rows || !summary.rows.length) {
       body.innerHTML = '<tr><td colspan="9" class="muted">최소 간격 수를 채운 epoch가 없습니다.</td></tr>';

@@ -1150,7 +1150,8 @@ a { color: inherit; }
   .slope-r { display: none; }
 }
 
-/* v0.5 — RRI sample download row */
+/* v0.5 — RRI sample download row and its 6-tile KPI grid */
+#rriKpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .sample-row {
   display: flex;
   flex-wrap: wrap;
