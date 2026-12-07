@@ -217,6 +217,30 @@ def test_csv_with_rri_column_is_aggregated_too():
     assert result.frame["condition"].iloc[0] == "urban"
 
 
+def test_legacy_xls_workbook_is_read_through_xlrd(tmp_path):
+    xlwt = pytest.importorskip("xlwt")  # only needed to build the fixture
+    book = xlwt.Workbook()
+    sheet = book.add_sheet("Beat to Beat")
+    sheet.write(0, 0, "Kubios HRV export (synthetic sample)")
+    sheet.write(2, 0, "timestamp")
+    sheet.write(2, 1, "subject_id")
+    sheet.write(2, 2, "condition")
+    sheet.write(2, 3, "RRI (ms)")
+    for index in range(260):
+        stamp = (pd.Timestamp("2026-05-06 07:00:00") + pd.Timedelta(seconds=index)).strftime("%Y-%m-%d %H:%M:%S")
+        sheet.write(3 + index, 0, stamp)
+        sheet.write(3 + index, 1, "S-01")
+        sheet.write(3 + index, 2, "urban")
+        sheet.write(3 + index, 3, 880 + (index % 5) * 6)
+    path = tmp_path / "kubios_sample.xls"
+    book.save(str(path))
+    result = loader.load_excel(path)
+    assert result.format == "excel(Beat to Beat)"
+    assert len(result.frame) == 1
+    assert result.rri is not None and result.rri["unit"] == "ms"
+    assert any("row 3" in warning for warning in result.warnings)
+
+
 # ------------------------------------------------------------------ pipeline
 
 
