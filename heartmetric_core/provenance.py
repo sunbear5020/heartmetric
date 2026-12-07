@@ -55,6 +55,13 @@ REFERENCES: Dict[str, str] = {
     "(placed at 03:00 of its day) plus a post-waking cuff; Oura API v2 has no blood-pressure endpoint",
     "timeline_gap_map": "Coverage audit of the aligned table: rows written and rows joined per stream and "
     "calendar day, with missing days reported as missing (no interpolation, no shifting, no filling)",
+    "laird_ware": "Laird, N. M. & Ware, J. H. (1982). Random-effects models for longitudinal data. "
+    "Biometrics 38(4):963–974. DOI 10.2307/2529876",
+    "nakagawa_schielzeth": "Nakagawa, S. & Schielzeth, H. (2013). A general and simple method for obtaining R² "
+    "from generalized linear mixed-effects models. Methods in Ecology and Evolution 4(2):133–142. "
+    "DOI 10.1111/j.2041-210x.2012.00261.x",
+    "bates_lme4": "Bates, D., Mächler, M., Bolker, B. & Walker, S. (2015). Fitting linear mixed-effects models "
+    "using lme4. Journal of Statistical Software 67(1):1–48. DOI 10.18637/jss.v067.i01",
 }
 
 METHODOLOGY: Dict[str, Dict[str, Any]] = {
@@ -349,6 +356,52 @@ METHODOLOGY: Dict[str, Dict[str, Any]] = {
         "formula": "anchor = 05:00–12:00의 커프 행; 동일 subject_id의 다른 스트림 행 중 0 ≤ (anchor − 관측) ≤ 14시간인 행을 가장 가까운 것부터 역할별 1개씩 결합",
         "reference": REFERENCES["overnight_morning"],
         "boundary": "결합은 열을 나란히 놓는 일이며 값을 옮기거나 보간하지 않습니다. 야간 집계는 실제 수면 구간의 평균이고 03:00에 배치된 값이므로 lag_minutes를 항상 함께 읽으세요. 14시간 밖의 관측은 결합하지 않고 미결합 사유로 남깁니다.",
+    },
+    # ------------------------------------------------- v0.4 random intercept
+    "lmm_random_intercept": {
+        "label": "랜덤 절편 선형혼합효과모형",
+        "unit": "β, SE, z, p",
+        "kind": "derived",
+        "device": None,
+        "formula": "y_ij = x_ij′β + u_i + e_ij, u_i ~ N(0, σ²_subject), e_ij ~ N(0, σ²_resid); 분산성분은 REML로 추정",
+        "reference": f"{REFERENCES['laird_ware']} · {REFERENCES['bates_lme4']}",
+        "boundary": "사람마다 하나의 안정된 절편을 가정하는 가장 작은 혼합모형입니다. 조건 효과의 개인차(랜덤 기울기)·조건 간 이월효과·시간 추세는 담지 못합니다. p는 추정된 분산성분을 조건으로 한 Wald z로, 피험자 수가 적으면 반보수적입니다(소표본에서는 모수 부트스트랩 권장). 피험자당 1행뿐이면 랜덤 절편을 식별할 수 없어 모형을 적합하지 않고 사유를 반환합니다.",
+    },
+    "icc": {
+        "label": "급내상관 ICC",
+        "unit": "0–1",
+        "kind": "derived",
+        "device": None,
+        "formula": "ICC = σ²_subject / (σ²_subject + σ²_resid)",
+        "reference": REFERENCES["laird_ware"],
+        "boundary": "전체 분산 중 사람 사이에 고정된 차이가 차지하는 비율입니다. 0에 가까우면 개인 오프셋이 거의 없어 OLS와 비슷해지고, 1에 가까우면 관측이 사실상 사람 수만큼의 정보만 담습니다. 표본이 작으면 ICC 추정 자체가 불안정합니다.",
+    },
+    "nakagawa_r2": {
+        "label": "Nakagawa R² (marginal · conditional)",
+        "unit": "0–1",
+        "kind": "derived",
+        "device": None,
+        "formula": "R²m = σ²_fixed / (σ²_fixed + σ²_subject + σ²_resid); R²c = (σ²_fixed + σ²_subject) / (σ²_fixed + σ²_subject + σ²_resid)",
+        "reference": REFERENCES["nakagawa_schielzeth"],
+        "boundary": "σ²_fixed는 관측별 고정효과 예측값의 분산입니다. 설명된 분산의 비율일 뿐 예측 정확도가 아니며, 조건·노출을 추가하면 자동으로 올라갑니다. 다른 데이터셋의 R²와 직접 비교하지 않습니다.",
+    },
+    "within_subject_z": {
+        "label": "피험자 내 Z-score · 기준 Δ",
+        "unit": "SD units · Δ in outcome unit",
+        "kind": "derived",
+        "device": None,
+        "formula": "z_ij = (y_ij − ȳ_i) / SD_i; Δ_i = ȳ_i(condition) − ȳ_i(baseline)",
+        "reference": "Within-person standardization (removes the person-level offset)",
+        "boundary": "각 사람의 평균과 SD로 나누므로 사람 사이 차이는 제거되지만, 관측 수가 적은 사람의 SD는 불안정합니다. 기준 Δ는 지정한 기준 조건(기본 urban)의 그 사람 평균 대비이며 전체 평균 대비가 아닙니다. 1회만 측정된 사람은 z가 없습니다(NaN).",
+    },
+    "subject_slopes": {
+        "label": "피험자별 민감도 기울기",
+        "unit": "outcome unit per predictor unit",
+        "kind": "exploratory",
+        "device": None,
+        "formula": "사람 i의 OLS 기울기 b_i = Σ(x−x̄_i)(y−ȳ_i)/Σ(x−x̄_i)², n_i ≥ 3 · r_i = 상관",
+        "reference": REFERENCES["ols"],
+        "boundary": "한 사람 안의 기울기이며 사람 사이 차이를 제거한 탐색 지표입니다. 노출을 늘리면 그 사람의 결과가 얼마나 변하는지를 인과적으로 말하지 않습니다. high/low는 중앙값 기준의 서술적 분할이며 민감군의 임상 정의가 아닙니다.",
     },
     "timeline_gap_map": {
         "label": "스트림 타임라인 갭 맵",

@@ -1,4 +1,4 @@
-# HEARTMETRIC Core (v0.3.0)
+# HEARTMETRIC Core (v0.4.0)
 
 **Environmental Cardiovascular Response Platform**
 Blood Pressure · Heart Rate · HRV · Environmental Exposure
@@ -15,6 +15,19 @@ Blood Pressure · Heart Rate · HRV · Environmental Exposure
 pip install -e .
 python -m heartmetric_core --demo -o report.xlsx
 ```
+
+## v0.4.0에서 달라진 것
+
+| 영역 | v0.3.0 | v0.4.0 |
+| --- | --- | --- |
+| 반복측정 | 대응표본 t로 사람별 평균만 짝지음 | **랜덤 절편 선형혼합효과모형** `outcome ~ predictor + (1 | subject_id)` — REML(Laird & Ware 1982), 고정효과 β·SE·95% CI·Wald z |
+| 분산 구조 | 없음 | **ICC** `σ²_subject/(σ²_subject+σ²_resid)` 와 **Nakagawa & Schielzeth (2013) R²m / R²c** |
+| 적용 경계 | — | 피험자 < 2명, 피험자당 1행, 수렴 실패 시 수치를 만들지 않고 `available: false, reason` 반환 후 기존 대응·회귀로 폴백 |
+| 피험자 내 | 피험자별 조건 평균 | **`within_subject_z`** — 사람별 평균·SD로 표준화한 행별 z와 기준 조건(기본 urban) 대비 Δ, 사람별 요약 |
+| 민감도 | 없음 | **`subject_slopes`** — n ≥ 3인 사람의 결과~노출 OLS 기울기·r·중앙값 분할(high/low, 서술적) |
+| 내보내기 | schema `0.3.0`, 11시트, 7장 | **schema `0.4.0`**, `MixedEffects`·`SubjectSlopes` 시트, Markdown 8장(혼합모형 절), 행별 `_wsz` |
+| 워크벤치 | 갭 맵·BH q | **혼합효과모형 패널**(β·95% CI·p·ICC·R²m/R²c·피험자별 기울기 막대), v0.4.0 |
+| 테스트 | 124 | **140** (statsmodels·SciPy 수치 대조 + JS 엔진 교차검증) |
 
 ## v0.3.0에서 달라진 것
 
@@ -174,9 +187,9 @@ curl -X POST "localhost:8000/api/export?fmt=md" -F file=@my_export.csv -o report
 
 | Method | Path | 설명 |
 | --- | --- | --- |
-| GET | `/api/health` | 상태·버전 |
+| GET | `/api/health` | 상태·버전·schema·features(혼합효과모형 포함) |
 | GET | `/api/sample?days=14&seed=5020` | 합성 데모 레코드 |
-| GET | `/api/methodology` | 지표별 수식·단위·근거·경계(v0.3) |
+| GET | `/api/methodology` | 지표별 수식·단위·근거·경계(v0.4) |
 | POST | `/api/analyze` | JSON records / multipart 파일 → 분석 번들 |
 | POST | `/api/export?fmt=xlsx\|csv\|json\|md` | 같은 입력 → 파일 다운로드 |
 
@@ -285,6 +298,14 @@ gap_map["summary"]["per_stream"]["oura_night.json"]["longest_gap_days"]
 - 기본 쌍: PM2.5×SBP/DBP/MAP/RMSSD/SDNN, 녹지×SBP/RMSSD, 기온×HR/SBP, 습도×HR, `env_load`×SBP/RMSSD
 - 경고: 상관은 인과가 아니며, 자기상관이 있는 시계열은 실효 표본이 줄어 p가 실제보다 작아집니다.
 
+### 혼합효과모형 (v0.4)
+- 같은 사람의 반복 측정을 독립으로 세면 표준오차가 작아져 유의성이 부풀려집니다(pseudoreplication). `mixed.fit_model(frame, "sbp", "condition")`은 사람마다 하나의 랜덤 절편을 두고 분산성분을 **REML**로 추정합니다.
+- 같은 계열의 모형을 한 번에: `mixed.mixed_effects(frame)` — SBP·DBP·RMSSD·SDNN의 조건 모형 + `env_load`·`pm25`·`temp_c`·`green_index` 노출 모형. 적합할 수 없는 모형은 사유와 함께 `skipped`에 남습니다.
+- 보고값: 고정효과 β·SE·95 % CI·Wald z p, `ICC`, `R²m`·`R²c`, 분산성분, 관측/피험자 수. p는 **분산성분을 조건으로 한 Wald z**(statsmodels MixedLM과 같은 관례)이며, 피험자 수가 적으면 반보수적이라 모수 부트스트랩이 정직한 대안입니다(미구현, 경계에 명시).
+- 사람 안의 변화: `mixed.within_subject_z(frame, ["sbp"], baseline="urban")` — 사람별 평균·SD로 나눈 z, 기준 조건 대비 Δ. `mixed.add_within_subject_z(frame)`은 행별 `sbp_wsz` 열을 붙입니다.
+- 민감도: `mixed.subject_slopes(frame, "sbp", "env_load")` — n ≥ 3인 사람의 OLS 기울기·r. high/low는 중앙값 기준의 서술적 분할이며 임상 민감군의 정의가 아닙니다.
+- statsmodels가 설치돼 있으면 테스트에서 `MixedLM(reml=True)`의 계수·표준오차·분산성분과 대조합니다(설치돼 있지 않아도 엔진은 동작합니다).
+
 ### 다중 비교 보정 (v0.3)
 - 비교표에 오르는 지표(SBP·DBP·MAP·PP·HR·RMSSD·SDNN·`env_load`)는 **한 가족**으로 취급합니다.
 - `benjamini_hochberg(p)` — BH-FDR q-값(`q_value_bh`), 오름차순 p에 `q_(i) = min_{j≥i} m·p_(j)/j`, 단조·0–1 절단
@@ -311,16 +332,17 @@ t 분포와 정규화 불완전 베타 함수는 직접 구현했고, SciPy가 �
 
 ## 9. 내보내기
 
-- **Excel(.xlsx)** — `README` 시트 + 데이터 11개 시트(`Summary` · `Quality` ·
-  `Alignment` · `GapMap` · `Conditions` · `Exposure` · `Comparison` · `Daily` ·
-  `Correlations` · `Methodology` · `Readings`)
-- **Markdown(.md)** — 7장 리포트: 데이터·품질 / 요약 지표 / 조건별 비교(BH·Holm 열) /
-  환경 상관 / **스트림 타임라인 갭 맵** / 조건별 평균 / 지표 정의와 경계. 표와 근거
-  구분(measured·derived·exploratory)을 그대로 담습니다.
+- **Excel(.xlsx)** — `README` 시트 + 데이터 13개 시트(`Summary` · `Quality` ·
+  `Alignment` · `GapMap` · `Conditions` · `Exposure` · `Comparison` ·
+  `MixedEffects` · `SubjectSlopes` · `Daily` · `Correlations` · `Methodology` · `Readings`)
+- **Markdown(.md)** — 8장 리포트: 데이터·품질 / 요약 지표 / 조건별 비교(BH·Holm 열) /
+  환경 상관 / 스트림 타임라인 갭 맵 / **혼합효과모형·피험자별 민감도** / 조건별 평균 /
+  지표 정의와 경계. 표와 근거 구분(measured·derived·exploratory)을 그대로 담습니다.
 - **CSV** — 표준 테이블(UTF-8 BOM, Excel에서 한글 바로 열림) 또는 시트별 폴더
-- **JSON** — `schema_version: "0.3.0"` 번들: 파라미터, 표본 수, 경고, 정렬 보고,
-  **`timeline_gap_map`**, **다중 비교(BH q · Holm p · 가족 크기)**, 통계 결과, 지표 정의
-  전체. 재현에 필요한 것이 모두 들어 있습니다.
+- **JSON** — `schema_version: "0.4.0"` 번들: 파라미터, 표본 수, 경고, 정렬 보고,
+  `timeline_gap_map`, 다중 비교(BH q · Holm p · 가족 크기), **`mixed_effects`(모형·β·ICC·R²)**,
+  **`subject_slopes`**, **`within_subject`**, 행별 `*_wsz`, 통계 결과, 지표 정의 전체.
+  재현에 필요한 것이 모두 들어 있습니다.
 
 ## 10. 웹 워크벤치
 
@@ -334,10 +356,12 @@ t 분포와 정규화 불완전 베타 함수는 직접 구현했고, SciPy가 �
   칸마다 툴팁(행 수·결합 행·과목·상태)을 붙입니다.
 - **비교 모드 전환**: 독립표본(Welch) ↔ `subject_id` 대응표본(대응 t + d_z + 순열 p),
   비교표에 **BH-FDR q 열**과 Holm 보정 p를 함께 표시
+- **혼합효과모형 패널 (v0.4)**: 랜덤 절편 모형의 β·SE·95 % CI·Wald z p, ICC, R²m/R²c를
+  모형별 표로, 피험자별 민감도 기울기를 막대와 함께 표시. 코호트 데모(6인)에서 바로 보입니다.
 - **환경 산점도**: PM2.5·녹지·기온·습도·환경부하 × SBP/DBP/HR/RMSSD/SDNN, 회귀선과
   r · ρ · 기울기 p 표시
 - **지표 정의 패널**: 실측 / 파생 / 탐색 구분과 수식·경계
-- **내보내기**: 정리된 CSV · JSON 번들(schema 0.3.0) · Markdown 리포트
+- **내보내기**: 정리된 CSV · JSON 번들(schema 0.4.0) · Markdown 리포트(8장)
 - 100% 브라우저 로컬 실행. 파일은 페이지를 떠나지 않습니다.
 - 엔진과 같은 정의를 JavaScript로 옮겨 두어 같은 파일·같은 허용 오차에서 같은 수치가 나옵니다.
 
@@ -377,7 +401,7 @@ MIT License · Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National University
 
 ```
 FEI · HEL Lab, Gyeongsang National University. (2026).
-HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.3.0) [Software].
+HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.4.0) [Software].
 https://github.com/sunbear5020/heartmetric
 ```
 
@@ -390,4 +414,4 @@ https://github.com/sunbear5020/heartmetric
 `.github/workflows/` 경로 쓰기를 허용하지 않아 템플릿으로 보관합니다.
 GitHub 웹에서 이 파일을 `.github/workflows/ci.yml`로 옮기면(내용 그대로)
 Actions가 다음 푸시부터 자동으로 돕니다. 로컬에서는 `python -m pytest`가 같은
-검사입니다(124 tests).
+검사입니다(140 tests).

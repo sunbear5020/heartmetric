@@ -61,14 +61,34 @@ no scraped measurement is used anywhere in this repository. The generator
 embeds assumed effect sizes (a forest walk lowers SBP by a few mmHg in the
 simulation); those assumptions are illustrative and are **not** findings.
 
-## 4. Not a medical device
+## 4. Mixed-model boundary (v0.4)
+
+`mixed.mixed_effects` fits a **random-intercept** model: one stable offset per
+subject, no random slope. It accounts for repeated measures by the same person
+(pseudoreplication) and reports the ICC and Nakagawa & Schielzeth R².
+
+- p-values are **Wald z** computed from the GLS covariance conditional on the
+  estimated variance components (the convention of `statsmodels` MixedLM). They
+  are anti-conservative when the number of subjects is small; a parametric
+  bootstrap is the honest small-sample alternative and is **not** implemented.
+- A condition effect that differs between people, a carry-over between two
+  conditions of a crossover, or a time trend is not modelled. The condition
+  coefficient is a within-subject contrast under those assumptions, not a causal
+  claim.
+- When fewer than two subjects exist, or every subject contributes a single row,
+  the random effect is not identifiable. The fit returns `available: false` with
+  the reason; it never reports a variance component it could not estimate.
+- Per-subject slopes (`subject_slopes`) are exploratory: one person's line, with
+  a median split that is a descriptive cut, not a clinical sensitive group.
+
+## 5. Not a medical device
 
 HEARTMETRIC is a research and self-tracking tool. It does not diagnose,
 treat, cure or prevent any disease, and no index it computes (nocturnal
 dipping category, HRV recovery index, environmental stress index) is a clinical
 threshold. A validated cuff measurement and a clinician remain the reference.
 
-## 5. Privacy
+## 6. Privacy
 
 The in-browser workbench parses and analyses files locally: nothing is
 uploaded, there is no analytics script, and no file leaves the page. The
@@ -77,10 +97,10 @@ on and stores nothing. Health data is special-category personal data under
 GDPR Art. 9 and Korean 개인정보 보호법; a study that collects it needs IRB
 approval and a de-identification plan before HEARTMETRIC is pointed at it.
 
-## 6. Citation
+## 7. Citation
 
     FEI · HEL Lab, Gyeongsang National University. (2026).
-    HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.3.0) [Software].
+    HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.4.0) [Software].
     https://github.com/sunbear5020/heartmetric
 
 Contact: bkim5020@gnu.ac.kr

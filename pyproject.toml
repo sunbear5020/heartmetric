@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heartmetric"
-version = "0.3.0"
+version = "0.4.0"
 description = "HEARTMETRIC — Environmental Cardiovascular Response Platform: clean-room alignment and analysis of cuff blood pressure, wearable HR/HRV and environmental exposure."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -22,6 +22,7 @@ keywords = [
   "reproducible research",
   "time-series alignment",
   "multiple comparisons",
+  "mixed-effects models",
   "reproducible reporting",
 ]
 classifiers = [

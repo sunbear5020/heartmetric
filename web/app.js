@@ -1,5 +1,5 @@
 /* =============================================================================
-   HEARTMETRIC — browser workbench · v0.3.0
+   HEARTMETRIC — browser workbench · v0.4.0
    Clean-room, MIT · FEI · HEL Lab, Gyeongsang National University
    -----------------------------------------------------------------------------
    Everything here runs locally in the browser. No network calls, no uploads.
@@ -15,15 +15,15 @@
      stats    → welch / pairedT / cohensDz / permutationP / signTest / subjectPairs
                 + benjaminiHochberg / holmBonferroni (one family per table)
      corr     → pearson / spearman / olsRegression
-     export   → buildBundle (schema 0.3.0) / markdownReport / cleaned CSV
+     export   → buildBundle (schema 0.4.0) / markdownReport / cleaned CSV
 
    The demonstration series is generated in this file (100 % synthetic).
    ========================================================================== */
 (() => {
   'use strict';
 
-  const VERSION = '0.3.0';
-  const SCHEMA_VERSION = '0.3.0';
+  const VERSION = '0.4.0';
+  const SCHEMA_VERSION = '0.4.0';
   const NIGHT = { start: 22, end: 6 };
   const OVERNIGHT_LOOKBACK_HOURS = 14;
   const MORNING_WINDOW = [5, 12];
@@ -1142,6 +1142,471 @@
     return { slope, intercept, se, t, p: 2 * tSf(Math.abs(t), df), r2: sst > 0 ? 1 - sse / sst : NaN, n };
   }
 
+  /* ------------------------------------------- v0.4 mixed effects (REML) */
+  // Same model as heartmetric_core/mixed.py: outcome ~ predictor + (1 | subject),
+  // variance components by REML on a one-dimensional profile of λ = σ²_u/σ²_e.
+  const MIXED_OUTCOMES = ['sbp', 'dbp', 'rmssd', 'sdnn'];
+  const MIXED_PAIRS = [
+    ['env_load', 'sbp'], ['env_load', 'rmssd'], ['pm25', 'sbp'], ['pm25', 'rmssd'],
+    ['temp_c', 'hr'], ['green_index', 'sbp'],
+  ];
+
+  function erf(x) {
+    // Abramowitz & Stegun 7.1.26 via the complementary series (|ε| < 1.5e-7).
+    const z = Math.abs(x);
+    const t = 1 / (1 + z / 2);
+    const ans = t * Math.exp(-z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196
+      + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398
+        + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
+    return x >= 0 ? 1 - ans : ans - 1;
+  }
+
+  const normalSf = (z) => 0.5 * (1 - erf(z / Math.SQRT2));
+
+  function invertMatrix(matrix) {
+    const n = matrix.length;
+    const a = matrix.map((row, i) => row.concat(Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))));
+    for (let col = 0; col < n; col += 1) {
+      let pivot = col;
+      for (let r = col + 1; r < n; r += 1) if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+      if (!Number.isFinite(a[pivot][col]) || Math.abs(a[pivot][col]) < 1e-12) return null;
+      if (pivot !== col) { const tmp = a[col]; a[col] = a[pivot]; a[pivot] = tmp; }
+      const pv = a[col][col];
+      for (let j = 0; j < 2 * n; j += 1) a[col][j] /= pv;
+      for (let r = 0; r < n; r += 1) {
+        if (r === col) continue;
+        const f = a[r][col];
+        if (!f) continue;
+        for (let j = 0; j < 2 * n; j += 1) a[r][j] -= f * a[col][j];
+      }
+    }
+    return a.map((row) => row.slice(n));
+  }
+
+  function logDet(matrix) {
+    const n = matrix.length;
+    const a = matrix.map((row) => row.slice());
+    let total = 0;
+    for (let col = 0; col < n; col += 1) {
+      let pivot = col;
+      for (let r = col + 1; r < n; r += 1) if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+      const pv = a[pivot][col];
+      if (!Number.isFinite(pv) || Math.abs(pv) < 1e-12) return NaN;
+      if (pivot !== col) { const tmp = a[col]; a[col] = a[pivot]; a[pivot] = tmp; }
+      total += Math.log(Math.abs(a[col][col]));
+      for (let r = col + 1; r < n; r += 1) {
+        const f = a[r][col] / a[col][col];
+        if (!f) continue;
+        for (let j = col; j < n; j += 1) a[r][j] -= f * a[col][j];
+      }
+    }
+    return total;
+  }
+
+  function matVec(matrix, vector) {
+    return matrix.map((row) => row.reduce((sum, value, index) => sum + value * vector[index], 0));
+  }
+
+  function goldenMinimize(func, low, high, tol = 1e-9, maxIter = 240) {
+    const ratio = (Math.sqrt(5) - 1) / 2;
+    let a = low;
+    let b = high;
+    let c = b - ratio * (b - a);
+    let d = a + ratio * (b - a);
+    let fc = func(c);
+    let fd = func(d);
+    for (let i = 0; i < maxIter; i += 1) {
+      if (Math.abs(b - a) < tol) break;
+      if (fc < fd) {
+        b = d; d = c; fd = fc;
+        c = b - ratio * (b - a); fc = func(c);
+      } else {
+        a = c; c = d; fc = fd;
+        d = a + ratio * (b - a); fd = func(d);
+      }
+    }
+    return 0.5 * (a + b);
+  }
+
+  function fitRandomIntercept(y, X, groups) {
+    const n = y.length;
+    const p = X[0].length;
+    const labels = [];
+    const index = new Map();
+    groups.forEach((g) => { if (!index.has(g)) { index.set(g, labels.length); labels.push(g); } });
+    const k = labels.length;
+    if (n <= p || k < 2) return { converged: false, reason: `needs more than ${p} rows and 2+ subjects` };
+    const m = new Array(k).fill(0);
+    const groupIndex = groups.map((g) => index.get(g));
+    groupIndex.forEach((g) => { m[g] += 1; });
+    const groupX = Array.from({ length: k }, () => new Array(p).fill(0));
+    const groupY = new Array(k).fill(0);
+    const xtx = Array.from({ length: p }, () => new Array(p).fill(0));
+    const xty = new Array(p).fill(0);
+    let yty = 0;
+    for (let i = 0; i < n; i += 1) {
+      const g = groupIndex[i];
+      for (let a = 0; a < p; a += 1) {
+        groupX[g][a] += X[i][a];
+        xty[a] += X[i][a] * y[i];
+        for (let b = 0; b < p; b += 1) xtx[a][b] += X[i][a] * X[i][b];
+      }
+      groupY[g] += y[i];
+      yty += y[i] * y[i];
+    }
+
+    const components = (logLambda) => {
+      const lam = Math.exp(logLambda);
+      const c = m.map((count) => lam / (1 + lam * count));
+      const xtvx = xtx.map((row) => row.slice());
+      for (let g = 0; g < k; g += 1) {
+        for (let a = 0; a < p; a += 1) for (let b = 0; b < p; b += 1) xtvx[a][b] -= c[g] * groupX[g][a] * groupX[g][b];
+      }
+      const xtvy = xty.slice();
+      for (let g = 0; g < k; g += 1) for (let a = 0; a < p; a += 1) xtvy[a] -= c[g] * groupX[g][a] * groupY[g];
+      let ytvy = yty;
+      for (let g = 0; g < k; g += 1) ytvy -= c[g] * groupY[g] * groupY[g];
+      let logdetV = 0;
+      for (let g = 0; g < k; g += 1) logdetV += Math.log1p(lam * m[g]);
+      const inv = invertMatrix(xtvx);
+      if (!inv) return { ok: false };
+      const beta = matVec(inv, xtvy);
+      const resid = y.map((value, i) => value - X[i].reduce((sum, xij, a) => sum + xij * beta[a], 0));
+      const groupR = new Array(k).fill(0);
+      resid.forEach((value, i) => { groupR[groupIndex[i]] += value; });
+      let rtv = resid.reduce((sum, value) => sum + value * value, 0);
+      for (let g = 0; g < k; g += 1) rtv -= c[g] * groupR[g] * groupR[g];
+      rtv = Math.max(rtv, 1e-300);
+      const logdetX = logDet(xtvx);
+      if (!Number.isFinite(logdetX)) return { ok: false };
+      const sigma2e = rtv / (n - p);
+      return {
+        ok: true,
+        criterion: logdetV + logdetX + (n - p) * Math.log(sigma2e),
+        lambda: lam,
+        beta,
+        cov: inv.map((row) => row.map((value) => value * sigma2e)),
+        sigma2e,
+        sigma2u: lam * sigma2e,
+      };
+    };
+
+    const lowBound = Math.log(1e-9);
+    const highBound = Math.log(1e5);
+    const grid = Array.from({ length: 61 }, (_, i) => lowBound + (highBound - lowBound) * i / 60);
+    let best = -1;
+    let bestValue = Infinity;
+    grid.forEach((point, i) => {
+      const comp = components(point);
+      const value = comp.ok ? comp.criterion : Infinity;
+      if (value < bestValue) { bestValue = value; best = i; }
+    });
+    if (best < 0) return { converged: false, reason: 'singular design' };
+    const low = grid[Math.max(0, best - 1)];
+    const high = grid[Math.min(grid.length - 1, best + 1)];
+    const objective = (value) => { const comp = components(value); return comp.ok ? comp.criterion : Infinity; };
+    const logLambda = goldenMinimize(objective, low, high <= low ? low + 1e-6 : high);
+    const final = components(logLambda);
+    if (!final.ok) return { converged: false, reason: 'REML optimum could not be evaluated' };
+    const se = final.cov.map((row, i) => Math.sqrt(Math.max(row[i], 0)));
+    const fitted = X.map((row) => row.reduce((sum, xij, a) => sum + xij * final.beta[a], 0));
+    const meanFitted = mean(fitted);
+    const sigma2f = fitted.reduce((sum, value) => sum + (value - meanFitted) ** 2, 0) / Math.max(1, n - 1);
+    const total = sigma2f + final.sigma2u + final.sigma2e;
+    const icc = final.sigma2u / Math.max(final.sigma2u + final.sigma2e, 1e-300);
+    return {
+      converged: true,
+      singular: logLambda <= lowBound + 1e-6,
+      beta: final.beta,
+      se,
+      sigma2Subject: final.sigma2u,
+      sigma2Resid: final.sigma2e,
+      icc: clamp(icc, 0, 1),
+      r2Marginal: total > 0 ? clamp(sigma2f / total, 0, 1) : NaN,
+      r2Conditional: total > 0 ? clamp((sigma2f + final.sigma2u) / total, 0, 1) : NaN,
+      nObs: n,
+      nSubjects: k,
+    };
+  }
+
+  function mixedTerm(name, beta, se) {
+    const z = se > 0 ? beta / se : NaN;
+    return {
+      term: name, beta, se,
+      ciLow: beta - 1.959963984540054 * se,
+      ciHigh: beta + 1.959963984540054 * se,
+      z,
+      p: Number.isFinite(z) ? 2 * normalSf(Math.abs(z)) : NaN,
+    };
+  }
+
+  function fitMixedModel(rows, outcome, predictor, options = {}) {
+    const usable = rows.filter((row) => Number.isFinite(row[outcome])
+      && row[predictor] !== null && row[predictor] !== undefined && String(row[predictor]).trim() !== ''
+      && row[SUBJECT] !== null && row[SUBJECT] !== undefined && String(row[SUBJECT]).trim() !== '');
+    if (!usable.length) return { outcome, predictor, available: false, reason: 'no complete rows' };
+    const numeric = usable.map((row) => Number(row[predictor]));
+    const allNumeric = numeric.every((value) => Number.isFinite(value));
+    const uniqueNumeric = new Set(numeric.map((value) => value.toFixed(12)));
+    const isContinuous = allNumeric && uniqueNumeric.size > 2;
+    const y = usable.map((row) => row[outcome]);
+    const groups = usable.map((row) => String(row[SUBJECT]));
+    let X;
+    let names;
+    let levels = [];
+    let reference = null;
+    if (isContinuous) {
+      if (uniqueNumeric.size < 2) return { outcome, predictor, available: false, type: 'continuous', reason: 'predictor has no variation' };
+      X = usable.map((row, i) => [1, numeric[i]]);
+      names = ['(Intercept)', predictor];
+    } else {
+      const counts = new Map();
+      usable.forEach((row) => { const key = String(row[predictor]); counts.set(key, (counts.get(key) || 0) + 1); });
+      levels = [...counts.keys()].sort();
+      if (levels.length < 2) return { outcome, predictor, available: false, type: 'factor', reason: 'predictor has fewer than two levels' };
+      reference = options.reference && levels.includes(options.reference)
+        ? options.reference
+        : (levels.includes('urban') ? 'urban' : levels[levels.length - 1]);
+      const dummies = levels.filter((level) => level !== reference);
+      X = usable.map((row) => [1, ...dummies.map((level) => (String(row[predictor]) === level ? 1 : 0))]);
+      names = ['(Intercept)', ...dummies.map((level) => `${predictor}[${level}]`)];
+    }
+    const subjectCounts = new Map();
+    groups.forEach((g) => subjectCounts.set(g, (subjectCounts.get(g) || 0) + 1));
+    if (subjectCounts.size < 2) return { outcome, predictor, available: false, reason: 'fewer than 2 subjects — a between-subject variance cannot be estimated' };
+    if (![...subjectCounts.values()].some((count) => count >= 2)) {
+      return { outcome, predictor, available: false, reason: 'every subject contributes one row — random intercept is not identifiable (use OLS)' };
+    }
+    const fit = fitRandomIntercept(y, X, groups);
+    if (!fit.converged) return { outcome, predictor, available: false, reason: fit.reason || 'did not converge' };
+    const terms = names.map((name, i) => mixedTerm(name, fit.beta[i], fit.se[i]));
+    let subjectsInBoth = null;
+    if (!isContinuous) {
+      const seen = new Map();
+      usable.forEach((row) => {
+        const key = String(row[SUBJECT]);
+        if (!seen.has(key)) seen.set(key, new Set());
+        seen.get(key).add(String(row[predictor]));
+      });
+      subjectsInBoth = [...seen.values()].filter((set) => levels.every((level) => set.has(level))).length;
+    }
+    return {
+      outcome, predictor,
+      type: isContinuous ? 'continuous' : 'factor',
+      reference, levels: isContinuous ? null : levels,
+      available: true, converged: true, singular: fit.singular,
+      nObs: fit.nObs, nSubjects: fit.nSubjects, subjectsInBoth,
+      terms,
+      variance: { subject: fit.sigma2Subject, residual: fit.sigma2Resid },
+      icc: fit.icc, r2Marginal: fit.r2Marginal, r2Conditional: fit.r2Conditional,
+      dfMethod: 'wald_z',
+    };
+  }
+
+  function mixedEffects(rows, options = {}) {
+    const base = {
+      available: false,
+      method: 'random-intercept LMM (REML): outcome ~ predictor + (1 | subject_id)',
+      subject_column: SUBJECT,
+      models: [],
+      skipped: {},
+      notes: [],
+    };
+    if (!rows.length || !rows.some((row) => row[SUBJECT] !== undefined && row[SUBJECT] !== null && String(row[SUBJECT]).trim() !== '')) {
+      return { ...base, reason: 'no subject_id column — repeated measures cannot be separated' };
+    }
+    const subjects = new Set(rows.map((row) => String(row[SUBJECT])).filter((value) => value.trim() !== ''));
+    base.n_obs = rows.length;
+    base.n_subjects = subjects.size;
+    if (subjects.size < 2) return { ...base, reason: `fewer than 2 subjects (n=${subjects.size})` };
+    const models = [];
+    const skipped = {};
+    const add = (outcome, predictor, reference) => {
+      const model = fitMixedModel(rows, outcome, predictor, { reference });
+      if (model.available) models.push(model);
+      else skipped[`${outcome} ~ ${predictor}`] = model.reason;
+    };
+    const conditionLevels = new Set(rows.map((row) => row.condition).filter((value) => value !== undefined && value !== null));
+    if (conditionLevels.size >= 2) {
+      MIXED_OUTCOMES.forEach((outcome) => {
+        if (rows.some((row) => Number.isFinite(row[outcome]))) add(outcome, 'condition', options.reference);
+      });
+    } else {
+      skipped['* ~ condition'] = 'fewer than two condition levels';
+    }
+    MIXED_PAIRS.forEach(([predictor, outcome]) => {
+      if (rows.some((row) => Number.isFinite(row[outcome]))) add(outcome, predictor);
+    });
+    if (!models.length) return { ...base, skipped, reason: 'no model could be identified' };
+    const primaryModel = models.find((model) => model.outcome === 'sbp' && model.predictor === 'condition') || models[0];
+    return {
+      ...base,
+      available: true,
+      reason: null,
+      condition_column: 'condition',
+      reference: options.reference || 'urban',
+      primary: `${primaryModel.outcome} ~ ${primaryModel.predictor}`,
+      models,
+      skipped,
+      notes: [
+        'ICC = σ²_subject / (σ²_subject + σ²_resid); 0이면 OLS와 같고, 클수록 개인차가 큽니다.',
+        'R² marginal은 고정효과만, conditional은 랜덤 절편까지 포함한 Nakagawa & Schielzeth (2013) 정의입니다.',
+        'p는 추정된 분산성분을 조건으로 한 Wald z입니다. 소표본에서는 모수 부트스트랩이 더 정직합니다.',
+      ],
+    };
+  }
+
+  function subjectSlopes(rows, outcome, predictor, minN = 3) {
+    const usable = rows.filter((row) => Number.isFinite(row[outcome]) && Number.isFinite(row[predictor])
+      && row[SUBJECT] !== undefined && row[SUBJECT] !== null && String(row[SUBJECT]).trim() !== '');
+    const grouped = new Map();
+    usable.forEach((row) => {
+      const key = String(row[SUBJECT]);
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(row);
+    });
+    const entries = [];
+    [...grouped.keys()].sort().forEach((subject) => {
+      const group = grouped.get(subject);
+      if (group.length < minN) return;
+      const xs = group.map((row) => row[predictor]);
+      const ys = group.map((row) => row[outcome]);
+      const mx = mean(xs);
+      const my = mean(ys);
+      let sxx = 0;
+      let sxy = 0;
+      let syy = 0;
+      for (let i = 0; i < xs.length; i += 1) {
+        sxx += (xs[i] - mx) ** 2;
+        sxy += (xs[i] - mx) * (ys[i] - my);
+        syy += (ys[i] - my) ** 2;
+      }
+      if (!sxx || sxx <= 0) return;
+      const slope = sxy / sxx;
+      const r = sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : NaN;
+      entries.push({ subject_id: subject, n: group.length, slope, r: Number.isFinite(r) ? r : null, mean_outcome: my, mean_predictor: mx });
+    });
+    if (!entries.length) return { available: false, outcome, predictor, subjects: [], summary: {}, reason: `no subject has ${minN}+ complete pairs with predictor variation` };
+    if (entries.length < 2) return { available: false, outcome, predictor, subjects: [], summary: {}, reason: 'fewer than 2 subjects — a cross-subject sensitivity view needs someone to compare against' };
+    const slopes = entries.map((entry) => entry.slope).sort((a, b) => a - b);
+    const mid = Math.floor(slopes.length / 2);
+    const median = slopes.length % 2 ? slopes[mid] : (slopes[mid - 1] + slopes[mid]) / 2;
+    entries.forEach((entry) => {
+      entry.sensitivity = entry.slope > median ? 'high' : 'low';
+    });
+    entries.sort((a, b) => b.slope - a.slope);
+    const values = entries.map((entry) => entry.slope);
+    return {
+      available: true, outcome, predictor, min_n: minN, subjects: entries,
+      summary: {
+        n_subjects: entries.length,
+        mean_slope: mean(values),
+        sd_slope: values.length > 1 ? sd(values) : null,
+        median_slope: median,
+        min_slope: Math.min(...values),
+        max_slope: Math.max(...values),
+        n_high: entries.filter((entry) => entry.sensitivity === 'high').length,
+        n_low: entries.filter((entry) => entry.sensitivity === 'low').length,
+        definition: 'high = slope above the cross-subject median; low = at or below it (descriptive cut)',
+      },
+    };
+  }
+
+  function withinSubject(rows, metrics, baseline = 'urban') {
+    const base = { available: false, baseline, metrics: [], subjects: [], summary: {} };
+    if (!rows.length) return { ...base, reason: 'no rows' };
+    const subjects = new Set(rows.map((row) => String(row[SUBJECT] || '')).filter((value) => value.trim() !== ''));
+    if (subjects.size < 2) return { ...base, reason: 'fewer than 2 subjects — within-subject standardization has nothing to remove' };
+    const used = metrics.filter((metric) => rows.some((row) => Number.isFinite(row[metric])));
+    if (!used.length) return { ...base, reason: 'none of the requested metrics are present' };
+    const conditions = [...new Set(rows.map((row) => row.condition).filter((value) => value !== undefined && value !== null))].sort();
+    const grouped = new Map();
+    rows.forEach((row) => {
+      const key = String(row[SUBJECT] || '');
+      if (!key.trim()) return;
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(row);
+    });
+    const subjectsOut = [];
+    const flat = Object.fromEntries(used.map((metric) => [metric, []]));
+    [...grouped.keys()].sort().forEach((subject) => {
+      const group = grouped.get(subject);
+      const entry = { subject_id: subject, n: group.length, metrics: {} };
+      used.forEach((metric) => {
+        const values = group.map((row) => row[metric]).filter(Number.isFinite);
+        if (!values.length) return;
+        const m = mean(values);
+        const s = values.length > 1 ? sd(values) : NaN;
+        let baselineMean = null;
+        let delta = null;
+        let z = null;
+        if (conditions.includes(baseline)) {
+          const baseValues = group.filter((row) => String(row.condition) === baseline).map((row) => row[metric]).filter(Number.isFinite);
+          if (baseValues.length) {
+            baselineMean = mean(baseValues);
+            delta = m - baselineMean;
+            z = Number.isFinite(s) && s > 0 ? delta / s : null;
+          }
+        }
+        entry.metrics[metric] = { n: values.length, mean: m, sd: Number.isFinite(s) ? s : null, baseline_mean: baselineMean, delta_vs_baseline: delta, z };
+        flat[metric].push({ mean: m, sd: s, baseline: baselineMean, delta, z });
+      });
+      subjectsOut.push(entry);
+    });
+    const summary = {};
+    used.forEach((metric) => {
+      const items = flat[metric];
+      const deltas = items.map((item) => item.delta).filter((value) => value !== null);
+      const zs = items.map((item) => item.z).filter((value) => value !== null);
+      const sds = items.map((item) => item.sd).filter((value) => Number.isFinite(value));
+      summary[metric] = {
+        n_subjects: items.length,
+        mean_within_sd: sds.length ? mean(sds) : null,
+        mean_delta: deltas.length ? mean(deltas) : null,
+        sd_delta: deltas.length > 1 ? sd(deltas) : null,
+        mean_abs_z: zs.length ? mean(zs.map((value) => Math.abs(value))) : null,
+        n_with_baseline: deltas.length,
+      };
+    });
+    return { available: true, reason: null, baseline, metrics: used, subjects: subjectsOut, summary };
+  }
+
+  const WSZ_METRICS = ['sbp', 'dbp', 'hr', 'rmssd', 'sdnn', 'env_load'];
+
+  function addWithinSubjectZ(rows, metrics = WSZ_METRICS) {
+    const grouped = new Map();
+    rows.forEach((row) => {
+      const key = String(row[SUBJECT] || '');
+      if (!key.trim()) return;
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(row);
+    });
+    const stats = new Map();
+    grouped.forEach((group, key) => {
+      const entry = {};
+      metrics.forEach((metric) => {
+        const values = group.map((row) => row[metric]).filter(Number.isFinite);
+        entry[metric] = { mean: values.length ? mean(values) : NaN, sd: values.length > 1 ? sd(values) : NaN };
+      });
+      stats.set(key, entry);
+    });
+    return rows.map((row) => {
+      const key = String(row[SUBJECT] || '');
+      const entry = stats.get(key);
+      const out = { ...row };
+      if (!entry) return out;
+      metrics.forEach((metric) => {
+        const stat = entry[metric];
+        if (!stat || !Number.isFinite(stat.sd) || stat.sd <= 0 || !Number.isFinite(row[metric])) {
+          out[`${metric}_wsz`] = null;
+        } else {
+          out[`${metric}_wsz`] = (row[metric] - stat.mean) / stat.sd;
+        }
+      });
+      return out;
+    });
+  }
+
   const DEFAULT_PAIRS = [
     ['pm25', 'sbp'], ['pm25', 'dbp'], ['pm25', 'map'], ['pm25', 'rmssd'], ['pm25', 'sdnn'],
     ['green_index', 'sbp'], ['green_index', 'rmssd'], ['temp_c', 'hr'], ['temp_c', 'sbp'],
@@ -2046,6 +2511,9 @@
     holm: 'Holm, S. (1979). A simple sequentially rejective multiple test procedure. Scand. J. Stat. 6(2):65–70',
     overnight: '야간 집계(03:00 배치)와 아침 커프를 잇는 결합 프리셋 — Oura API v2에 혈압 엔드포인트 없음',
     gapmap: '일자×스트림 커버리지 감사 — 행 수와 결합 행, 결측일. 보간·이동·대체 없음',
+    laird: 'Laird, N. M. & Ware, J. H. (1982). Random-effects models for longitudinal data. Biometrics 38(4):963–974. DOI 10.2307/2529876',
+    nakagawa: 'Nakagawa, S. & Schielzeth, H. (2013). A general and simple method for obtaining R² from GLMMs. Methods Ecol. Evol. 4(2):133–142. DOI 10.1111/j.2041-210x.2012.00261.x',
+    lme4: 'Bates, D., Mächler, M., Bolker, B. & Walker, S. (2015). Fitting linear mixed-effects models using lme4. J. Stat. Softw. 67(1):1–48. DOI 10.18637/jss.v067.i01',
     dipping: 'Ambulatory BP convention — normal 10–20 %, non-dipper 0–10 %, reverse < 0 %, extreme > 20 %',
   };
 
@@ -2075,6 +2543,11 @@
     { key: 'ols_slope', label: '단순 선형회귀 기울기', unit: 'y per x', kind: 'derived', formula: 'b1 = Σ(x−x̄)(y−ȳ)/Σ(x−x̄)², b0 = ȳ − b1·x̄', boundary: '관측 범위 밖으로 외삽하지 않습니다. 공변량은 보정하지 않습니다.' },
     { key: 'benjamini_hochberg', label: 'BH-FDR 보정 q-값', unit: 'q (0–1)', kind: 'derived', formula: 'q_(i) = min_{j≥i} m·p_(j)/j, 0–1 절단; q ≤ 0.05면 FDR 5% 유의', boundary: '같은 표의 지표 수 m이 기준입니다. 지표를 더하면 q가 바뀌므로 표에 없는 지표를 "검정 안 함"으로 읽지 마세요.' },
     { key: 'holm_bonferroni', label: 'Holm–Bonferroni 보정 p', unit: 'p_holm (0–1)', kind: 'derived', formula: 'p_holm_(i) = max_{j≤i} min(1, (m−j+1)·p_(j)); ≤ 0.05면 FWER 5% 유의', boundary: 'BH보다 보수적입니다. 두 방법이 다른 결론을 내면 둘 다 보고하고 유리한 쪽만 고르지 않습니다.' },
+    { key: 'lmm_random_intercept', label: '랜덤 절편 혼합효과모형', unit: 'β, SE, z, p', kind: 'derived', formula: 'y_ij = x_ij′β + u_i + e_ij, u_i~N(0,σ²_subject), e_ij~N(0,σ²_resid); REML', boundary: '사람마다 하나의 안정된 절편만 가정합니다. 조건 효과의 개인차(랜덤 기울기)·이월효과는 담지 못하고, p는 분산성분을 조건으로 한 Wald z로 소표본에서 반보수적입니다.' },
+    { key: 'icc', label: '급내상관 ICC', unit: '0–1', kind: 'derived', formula: 'σ²_subject / (σ²_subject + σ²_resid)', boundary: '전체 분산 중 사람 사이 고정 차이의 비율입니다. 0이면 OLS와 비슷하고, 표본이 작으면 추정이 불안정합니다.' },
+    { key: 'nakagawa_r2', label: 'Nakagawa R² (marginal · conditional)', unit: '0–1', kind: 'derived', formula: 'R²m = σ²_fixed / (σ²_fixed + σ²_subject + σ²_resid); R²c = (σ²_fixed + σ²_subject) / (…)', boundary: '설명된 분산의 비율일 뿐 예측 정확도가 아니며, 변수를 더하면 자동으로 올라갑니다. 다른 데이터셋의 R²와 직접 비교하지 않습니다.' },
+    { key: 'within_subject_z', label: '피험자 내 Z-score · 기준 Δ', unit: 'SD units · Δ', kind: 'derived', formula: 'z_ij = (y_ij − ȳ_i) / SD_i; Δ_i = ȳ_i(condition) − ȳ_i(baseline)', boundary: '사람 사이 차이는 제거되지만 관측이 적은 사람의 SD는 불안정합니다. Δ는 지정한 기준 조건(기본 urban)의 그 사람 평균 대비입니다.' },
+    { key: 'subject_slopes', label: '피험자별 민감도 기울기', unit: 'outcome per predictor', kind: 'exploratory', formula: '사람 i의 OLS 기울기 b_i, n_i ≥ 3 · r_i = 상관', boundary: '한 사람 안의 기울기입니다. high/low는 중앙값 기준의 서술적 분할이며 임상 민감군의 정의가 아닙니다.' },
     { key: 'overnight_morning', label: '야간 → 아침 커프 결합', unit: 'n rows · lag min', kind: 'derived', formula: 'anchor = 05:00–12:00 커프, 동일 subject의 0 ≤ (anchor − 관측) ≤ 14시간 행을 가장 가까운 것부터 역할별 1개', boundary: '값을 옮기거나 보간하지 않습니다. 야간 집계는 03:00에 배치된 수면 평균이므로 lag을 함께 읽으세요.' },
     { key: 'timeline_gap_map', label: '스트림 타임라인 갭 맵', unit: 'date × stream cell', kind: 'derived', formula: 'matched(전부 결합) · partial(일부) · unmatched(행은 있으나 미결합) · missing(그날 없음)', boundary: '관측이 없는 칸은 결측이며 메우지 않습니다. 스트림별 관측 기간 차이로 앞뒤가 결측으로 보이는 것은 정상입니다.' },
   ];
@@ -2109,6 +2582,7 @@
     renderPreview();
     renderCharts();
     renderGapMap();
+    renderMixed();
     renderMethodology();
     const disabled = !state.rows.length;
     ['exportCsv', 'exportJson', 'exportMd'].forEach((id) => { const el = $(id); if (el) el.disabled = disabled; });
@@ -2226,6 +2700,91 @@
       const perStream = Object.entries(s.per_stream).map(([name, entry]) => `<li><b>${escapeHtml(name)}</b> — 결합률 ${entry.join_rate_pct}% · 결측 ${entry.dates_missing}일${entry.longest_gap_days ? ` (최장 ${entry.longest_gap_days}일 연속)` : ''}</li>`).join('');
       summaryBox.innerHTML = `<div class="gap-summary-head">매칭 <b>${s.cells_matched}</b> · 부분 <b>${s.cells_partial}</b> · 미결합 <b>${s.cells_unmatched}</b> · 결측 <b>${s.cells_missing}</b> · 결합률 ${s.join_rate_pct}%</div><ul class="gap-streams">${perStream}</ul>`;
     }
+  }
+
+  let mixedCache = { rows: null, block: null };
+
+  function currentMixed() {
+    if (mixedCache.rows !== state.rows) mixedCache = { rows: state.rows, block: mixedEffects(state.rows) };
+    return mixedCache.block;
+  }
+
+  function renderMixed() {
+    const status = $('mixedStatus');
+    const kpis = $('mixedKpis');
+    const note = $('mixedNote');
+    const tbody = $('mixedTable') ? $('mixedTable').querySelector('tbody') : null;
+    const slopesBox = $('mixedSlopes');
+    if (!tbody || !kpis) return;
+    const block = currentMixed();
+    if (!block.available) {
+      if (status) { status.textContent = '적용 불가'; status.className = 'status-pill warn'; }
+      kpis.innerHTML = '';
+      tbody.innerHTML = `<tr><td colspan="10" class="muted">혼합효과모형을 적합하지 않았습니다 — ${escapeHtml(block.reason || '사유 없음')}. 같은 피험자의 반복 측정이 있는 데이터(예: 코호트 6인 데모)에서 계산됩니다.</td></tr>`;
+      if (slopesBox) slopesBox.innerHTML = '<p class="muted">피험자별 기울기는 피험자가 2명 이상이고 각자 3회 이상 측정될 때 표시됩니다.</p>';
+      if (note) note.textContent = '반복측정을 독립으로 세지 않기 위해 사람마다 랜덤 절편을 두는 모형입니다.';
+      return;
+    }
+    if (status) { status.textContent = `${block.n_subjects}명 · ${block.models.length}모형`; status.className = 'status-pill ok'; }
+    const primary = block.models.find((model) => `${model.outcome} ~ ${model.predictor}` === block.primary) || block.models[0];
+    const mainTerm = primary.terms.find((term) => term.term !== '(Intercept)') || primary.terms[0];
+    kpis.innerHTML = `
+      <div class="mixed-kpi"><span class="kpi-label">고정효과 · ${escapeHtml(primary.outcome)} ~ ${escapeHtml(primary.predictor)}</span>
+        <span class="kpi-value">${mainTerm.beta >= 0 ? '+' : ''}${fmt(mainTerm.beta, 2)}</span>
+        <span class="kpi-note">${escapeHtml(mainTerm.term)} · 95% CI ${fmt(mainTerm.ciLow, 2)} … ${fmt(mainTerm.ciHigh, 2)} · p ${fmtP(mainTerm.p)}</span></div>
+      <div class="mixed-kpi"><span class="kpi-label">ICC (급내상관)</span><span class="kpi-value">${fmt(primary.icc, 3)}</span>
+        <span class="kpi-note">σ²<sub>subject</sub> ${fmt(primary.variance.subject, 1)} / σ²<sub>resid</sub> ${fmt(primary.variance.residual, 1)}</span></div>
+      <div class="mixed-kpi"><span class="kpi-label">R² marginal · conditional</span><span class="kpi-value">${fmt(primary.r2Marginal, 3)} · ${fmt(primary.r2Conditional, 3)}</span>
+        <span class="kpi-note">Nakagawa & Schielzeth (2013)</span></div>
+      <div class="mixed-kpi"><span class="kpi-label">관측 / 피험자</span><span class="kpi-value">${block.n_obs} / ${block.n_subjects}</span>
+        <span class="kpi-note">피험자당 평균 ${fmt(block.n_obs / block.n_subjects, 1)}행</span></div>`;
+    const label = (metric) => METRIC_LABELS[metric] || metric;
+    tbody.innerHTML = block.models.map((model) => {
+      const term = model.terms.find((item) => item.term !== '(Intercept)') || model.terms[0];
+      const sig = Number.isFinite(term.p) && term.p < 0.05;
+      return `<tr>
+        <td class="metric-name">${escapeHtml(label(model.outcome))}</td>
+        <td>${escapeHtml(model.predictor === 'condition' ? '조건' : label(model.predictor))}${model.reference ? `<span class="muted"> (기준 ${escapeHtml(model.reference)})</span>` : ''}</td>
+        <td class="mono-cell">${escapeHtml(term.term)}</td>
+        <td>${term.beta >= 0 ? '+' : ''}${fmt(term.beta, 3)}</td>
+        <td>${fmt(term.se, 3)}</td>
+        <td class="muted">${fmt(term.ciLow, 2)} … ${fmt(term.ciHigh, 2)}</td>
+        <td>${fmtP(term.p)}${sig ? ' <span class="sig-dot"></span>' : ''}</td>
+        <td>${fmt(model.icc, 3)}</td>
+        <td>${fmt(model.r2Marginal, 3)}</td>
+        <td>${fmt(model.r2Conditional, 3)}</td>
+      </tr>`;
+    }).join('');
+    if (note) {
+      const skipped = Object.entries(block.skipped || {});
+      note.textContent = `랜덤 절편 선형혼합효과모형 (REML) · p는 Wald z · ICC는 사람 사이 고정 차이의 분산 비중. `
+        + `소표본에서는 p가 반보수적일 수 있습니다.${skipped.length ? ` 적합하지 않은 모형: ${skipped.map(([key, why]) => `${key} — ${why}`).join(' · ')}` : ''}`;
+    }
+    if (!slopesBox) return;
+    const slopesList = [subjectSlopes(state.rows, 'sbp', 'env_load'), subjectSlopes(state.rows, 'rmssd', 'env_load')]
+      .filter((item) => item.available);
+    if (!slopesList.length) {
+      slopesBox.innerHTML = '<p class="muted">피험자별 기울기는 피험자가 2명 이상이고 각자 3회 이상 측정될 때 표시됩니다.</p>';
+      return;
+    }
+    const bounds = slopesList.map((item) => Math.max(...item.subjects.map((row) => Math.abs(row.slope)))).map((value) => value || 1);
+    slopesBox.innerHTML = slopesList.map((item, index) => {
+      const rows = item.subjects.map((row) => {
+        const width = Math.max(2, Math.round(100 * Math.abs(row.slope) / bounds[index]));
+        return `<div class="slope-row">
+          <span class="slope-subject">${escapeHtml(row.subject_id)}</span>
+          <span class="slope-track"><i class="slope-bar ${row.sensitivity}" style="width:${width}%"></i></span>
+          <span class="slope-value">${fmt(row.slope, 2)}</span>
+          <span class="slope-r muted">r ${fmt(row.r, 2)} · n ${row.n}</span>
+        </div>`;
+      }).join('');
+      const summary = item.summary;
+      return `<div class="slope-block">
+        <div class="slope-head"><b>${escapeHtml(item.outcome.toUpperCase())} ~ ${escapeHtml(item.predictor)}</b>
+          <span class="muted">피험자 ${summary.n_subjects}명 · 기울기 중앙값 ${fmt(summary.median_slope, 2)} · 범위 ${fmt(summary.min_slope, 2)} … ${fmt(summary.max_slope, 2)} · high ${summary.n_high} / low ${summary.n_low}</span></div>
+        ${rows}
+      </div>`;
+    }).join('');
   }
 
   function renderQc() {
@@ -2928,6 +3487,49 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
+  function mixedBundleShape(block) {
+    const shape = {
+      available: Boolean(block.available),
+      reason: block.reason || null,
+      method: block.method,
+      subject_column: block.subject_column,
+      condition_column: block.condition_column,
+      reference: block.reference,
+      n_obs: block.n_obs,
+      n_subjects: block.n_subjects,
+      primary: block.primary,
+      models: [],
+      skipped: block.skipped || {},
+      notes: block.notes || [],
+    };
+    (block.models || []).forEach((model) => {
+      shape.models.push({
+        outcome: model.outcome,
+        predictor: model.predictor,
+        type: model.type,
+        reference: model.reference,
+        levels: model.levels,
+        available: model.available,
+        converged: model.converged,
+        singular: model.singular,
+        n_obs: model.nObs,
+        n_subjects: model.nSubjects,
+        subjects_in_both: model.subjectsInBoth,
+        terms: model.terms.map((term) => ({
+          term: term.term, beta: term.beta, se: term.se,
+          ci_low: term.ciLow, ci_high: term.ciHigh, z: term.z,
+          p_value: Number.isFinite(term.p) ? term.p : null,
+        })),
+        variance: model.variance,
+        icc: model.icc,
+        r2_marginal: model.r2Marginal,
+        r2_conditional: model.r2Conditional,
+        df_method: model.dfMethod,
+      });
+    });
+    return shape;
+  }
+
   function buildBundle() {
     const rows = state.rows;
     const stats = summarize(rows, state.hrvMetric);
@@ -2936,6 +3538,11 @@
     const conditions = conditionSummary(rows, ['sbp', 'dbp', 'map', 'pp', 'hr', 'rmssd', 'sdnn', 'pm25', 'temp_c']);
     const correlations = correlationRows(rows);
     const nSubjects = stats.subjects;
+    const mixedBlock = mixedBundleShape(currentMixed());
+    const slopes = [subjectSlopes(rows, 'sbp', 'env_load'), subjectSlopes(rows, 'rmssd', 'env_load')]
+      .filter((item) => item.available);
+    const within = withinSubject(rows, ['sbp', 'dbp', 'hr', 'rmssd', 'sdnn', 'env_load'], state.groupB);
+    const zRows = addWithinSubjectZ(rows);
     const pairedBy = comparison.mode;
     return {
       meta: {
@@ -2946,6 +3553,12 @@
         comparison: { a: state.groupA, b: state.groupB, paired: state.paired, paired_by: pairedBy, n_subjects: nSubjects, note: comparison.note || undefined },
         night_window: '22:00–06:00',
         multiple_comparison: comparison.multiple,
+        mixed_effects: {
+          available: mixedBlock.available,
+          primary: mixedBlock.primary,
+          n_models: mixedBlock.models.length,
+          method: mixedBlock.method,
+        },
         timeline_gap_map: state.gapMap ? state.gapMap.summary : undefined,
         alignment: state.alignment || undefined,
         input: { file: state.fileName, source: state.source, streams: state.files.map((f) => f.name) },
@@ -3032,6 +3645,9 @@
       })),
       daily: dailyTable(rows),
       multiple_comparison: comparison.multiple,
+      mixed_effects: mixedBlock,
+      subject_slopes: slopes,
+      within_subject: within,
       timeline_gap_map: state.gapMap || undefined,
       correlations: correlations.map((row) => ({
         x: row.x, y: row.y, n: row.n,
@@ -3050,11 +3666,15 @@
         references: REFERENCES,
         indicators: Object.fromEntries(METHODOLOGY.map((item) => [item.key, item])),
       },
-      series: rows.map((row) => {
+      series: rows.map((row, index) => {
         const item = { timestamp: fmtStamp(row.timestamp) };
         if (row[SUBJECT]) item.subject_id = row[SUBJECT];
         if (row.condition) item.condition = row.condition;
         METRIC_COLUMNS.concat(DERIVED_COLUMNS).forEach((key) => { if (Number.isFinite(row[key])) item[key] = round(row[key], 2); });
+        WSZ_METRICS.forEach((key) => {
+          const value = zRows[index] ? zRows[index][`${key}_wsz`] : null;
+          if (Number.isFinite(value)) item[`${key}_wsz`] = round(value, 3);
+        });
         if (row.activity) item.activity = row.activity;
         if (row.flags) item.flags = row.flags;
         return item;
@@ -3090,7 +3710,7 @@
     if (!state.rows.length) return;
     const bundle = buildBundle();
     download(`heartmetric_bundle_${fmtDate(new Date())}.json`, JSON.stringify(bundle, null, 2), 'application/json');
-    toast('분석 번들(JSON, schema 0.3.0 · 갭 맵 · BH-FDR)을 내려받았습니다');
+    toast('분석 번들(JSON, schema 0.4.0 · 혼합효과모형 · 갭 맵 · BH-FDR)을 내려받았습니다');
   }
 
   function mdCell(value, digits = 2) {
@@ -3201,7 +3821,59 @@
       lines.push('_스트림을 2개 이상 결합하면 일자×스트림 갭 맵이 만들어집니다._');
     }
     lines.push('');
-    lines.push('## 6. 조건별 평균');
+    lines.push('## 6. 혼합효과모형 & 피험자별 민감도');
+    lines.push('');
+    const mixedBlock = bundle.mixed_effects || {};
+    if (mixedBlock.available) {
+      lines.push('랜덤 절편 선형혼합효과모형 `outcome ~ predictor + (1 | subject_id)` — 분산성분은 REML로 추정했습니다(Laird & Ware 1982). ICC는 전체 분산 중 사람 사이 고정 차이의 비중, R²m / R²c는 Nakagawa & Schielzeth (2013)의 marginal·conditional 설명 분산입니다.');
+      lines.push('');
+      lines.push(`적합 모형 ${mixedBlock.models.length}개 · 관측 ${mixedBlock.n_obs} · 피험자 ${mixedBlock.n_subjects}명 · 기준 조건 ${mixedBlock.reference}`);
+      lines.push('');
+      lines.push('| 결과 | 예측변수 | 항 | β | SE | 95% CI | p | ICC | R²m | R²c | n (관측/피험자) |');
+      lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+      mixedBlock.models.forEach((model) => {
+        model.terms.filter((term) => term.term !== '(Intercept)').forEach((term) => {
+          lines.push(`| ${model.outcome} | ${model.predictor} | ${term.term} | ${mdCell(term.beta, 3)} | ${mdCell(term.se, 3)} | ${mdCell(term.ci_low, 2)} … ${mdCell(term.ci_high, 2)} | ${term.p_value == null ? '—' : Number(term.p_value).toPrecision(4)} | ${mdCell(model.icc, 3)} | ${mdCell(model.r2_marginal, 3)} | ${mdCell(model.r2_conditional, 3)} | ${model.n_obs}/${model.n_subjects} |`);
+        });
+      });
+      lines.push('');
+      lines.push('p는 추정된 분산성분을 조건으로 한 Wald z입니다. 피험자 수가 적으면 반보수적이므로 소표본에서는 모수 부트스트랩을 권합니다.');
+      const skipped = Object.entries(mixedBlock.skipped || {});
+      if (skipped.length) lines.push(`적합하지 않은 모형: ${skipped.map(([key, why]) => `${key} — ${why}`).join(', ')}`);
+      lines.push('');
+      (bundle.subject_slopes || []).forEach((itemBlock) => {
+        const itemSummary = itemBlock.summary || {};
+        lines.push(`### 6.1 피험자별 민감도 기울기 — ${itemBlock.outcome} ~ ${itemBlock.predictor}`);
+        lines.push('');
+        lines.push(`피험자 ${itemSummary.n_subjects}명 · 기울기 중앙값 ${mdCell(itemSummary.median_slope, 3)} · 범위 ${mdCell(itemSummary.min_slope, 3)} … ${mdCell(itemSummary.max_slope, 3)} · high ${itemSummary.n_high} / low ${itemSummary.n_low}`);
+        lines.push('');
+        lines.push('| 피험자 | n | 기울기 | r | 평균 결과 | 민감도 |');
+        lines.push('| --- | --- | --- | --- | --- | --- |');
+        itemBlock.subjects.forEach((subject) => {
+          lines.push(`| ${subject.subject_id} | ${subject.n} | ${mdCell(subject.slope, 3)} | ${mdCell(subject.r, 3)} | ${mdCell(subject.mean_outcome, 2)} | ${subject.sensitivity} |`);
+        });
+        lines.push('');
+      });
+      if (mixedBlock.available) lines.push('기울기는 한 사람 안에서 계산한 탐색 지표이며, high/low는 중앙값 기준의 서술적 분할입니다.');
+      lines.push('');
+      const within = bundle.within_subject || {};
+      if (within.available) {
+        lines.push('### 6.2 피험자 내 Z-score · 기준 조건 Δ');
+        lines.push('');
+        lines.push('| 지표 | 피험자 | 피험자 내 SD 평균 | 기준 Δ 평균 | Δ SD | \\|z\\| 평균 |');
+        lines.push('| --- | --- | --- | --- | --- | --- |');
+        Object.entries(within.summary).forEach(([metric, entry]) => {
+          lines.push(`| ${metric} | ${entry.n_subjects} | ${mdCell(entry.mean_within_sd, 3)} | ${mdCell(entry.mean_delta, 3)} | ${mdCell(entry.sd_delta, 3)} | ${mdCell(entry.mean_abs_z, 3)} |`);
+        });
+        lines.push('');
+        lines.push(`각 값은 그 사람의 평균·SD로 표준화했고(z), Δ는 **${within.baseline}** 조건의 그 사람 평균 대비입니다. 1회만 측정된 사람은 z가 없습니다.`);
+        lines.push('');
+      }
+    } else {
+      lines.push(`_혼합효과모형을 적합하지 않았습니다 — ${mixedBlock.reason || '피험자 정보를 확인할 수 없습니다'}._`);
+      lines.push('');
+    }
+    lines.push('## 7. 조건별 평균');
     lines.push('');
     lines.push('| 조건 | n | SBP | DBP | HR | RMSSD | PM2.5 |');
     lines.push('| --- | --- | --- | --- | --- | --- | --- |');
@@ -3209,7 +3881,7 @@
       lines.push(`| ${row.condition} | ${row.n} | ${mdCell(row.sbp, 1)} | ${mdCell(row.dbp, 1)} | ${mdCell(row.hr, 1)} | ${mdCell(row.rmssd, 1)} | ${mdCell(row.pm25, 1)} |`);
     });
     lines.push('');
-    lines.push('## 7. 지표 정의와 경계');
+    lines.push('## 8. 지표 정의와 경계');
     lines.push('');
     lines.push('| 지표 | 구분 | 수식 | 경계 |');
     lines.push('| --- | --- | --- | --- |');
@@ -3309,12 +3981,19 @@
     buildTimelineGapMap,
     roleOf,
     compareTable,
+    mixedEffects,
+    fitMixedModel,
+    subjectSlopes,
+    withinSubject,
+    addWithinSubjectZ,
     benjaminiHochberg,
     holmBonferroni,
     correlationRow,
     generateDemo,
     generateCohort,
+    loadCohortDemo,
     loadOvernightDemo,
+    renderMixed,
     buildBundle,
     markdownReport,
   };

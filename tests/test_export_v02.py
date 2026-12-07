@@ -15,7 +15,7 @@ def bundle():
 
 
 def test_version_is_030():
-    assert __version__ == "0.3.0"
+    assert __version__ == "0.4.0"
 
 
 def test_methodology_covers_every_indicator():
@@ -32,7 +32,7 @@ def test_methodology_covers_every_indicator():
 
 
 def test_bundle_carries_schema_version_and_methodology(bundle):
-    assert bundle["meta"]["schema_version"] == "0.3.0"
+    assert bundle["meta"]["schema_version"] == "0.4.0"
     assert bundle["methodology"]["references"]["welch"]
     assert bundle["methodology"]["indicators"]["env_load"]["kind"] == "exploratory"
     json.dumps(bundle, ensure_ascii=False, allow_nan=False)
@@ -43,9 +43,9 @@ def test_markdown_report_contains_the_sections(bundle):
     assert text.startswith("# HEARTMETRIC 분석 리포트")
     for heading in ("## 1. 데이터와 품질", "## 2. 요약 지표", "## 3. 조건별 비교",
                     "## 4. 환경 노출 × 심혈관 상관", "## 5. 스트림 타임라인 갭 맵",
-                    "## 6. 조건별 평균", "## 7. 지표 정의와 경계"):
+                    "## 7. 조건별 평균", "## 8. 지표 정의와 경계"):
         assert heading in text
-    assert "bundle schema 0.3.0" in text
+    assert "bundle schema 0.4.0" in text
     assert "Oura Health Oy" in text
     assert "| sbp |" in text
     assert "환경 스트림" not in text  # no placeholder left behind
@@ -73,7 +73,7 @@ def test_excel_has_methodology_and_alignment_sheets(bundle):
     assert set(alignment["role"]) == {"bp", "wearable", "environment"}
     readme = pd.read_excel(io.BytesIO(payload), sheet_name="README")
     text = " ".join(str(v) for v in readme.iloc[:, 1].dropna())
-    assert "0.3.0" in text and "tolerance" in text
+    assert "0.4.0" in text and "tolerance" in text
     assert "GapMap" in " ".join(str(v) for v in readme.iloc[:, 1].dropna())
 
 
@@ -88,7 +88,7 @@ def test_comparison_sheet_reports_paired_columns():
 def test_json_bundle_keeps_alignment_and_schema(bundle, tmp_path):
     path = exporter.to_json(bundle, tmp_path / "bundle.json")
     payload = json.loads(open(path, encoding="utf-8").read())
-    assert payload["meta"]["schema_version"] == "0.3.0"
+    assert payload["meta"]["schema_version"] == "0.4.0"
     assert payload["alignment"]["anchors"] > 0
     assert payload["correlations"][0]["pearson_r"] is not None
 

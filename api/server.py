@@ -56,7 +56,24 @@ async def root() -> Dict[str, Any]:
 
 @app.get("/api/health")
 async def health() -> Dict[str, Any]:
-    return {"status": "ok", "version": __version__, "service": "heartmetric-api"}
+    return {
+        "status": "ok",
+        "version": __version__,
+        "schema_version": pipeline.SCHEMA_VERSION,
+        "service": "heartmetric-api",
+        "features": [
+            "stream_alignment",
+            "overnight_morning",
+            "timeline_gap_map",
+            "multiple_comparison",
+            "paired_subject_compare",
+            "mixed_effects",
+            "icc",
+            "nakagawa_r2",
+            "within_subject_z",
+            "subject_slopes",
+        ],
+    }
 
 
 @app.get("/api/sample")

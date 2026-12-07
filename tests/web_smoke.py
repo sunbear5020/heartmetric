@@ -143,7 +143,7 @@ CHECK = r"""
     multiple: bundle.meta.multiple_comparison, gap: bundle.timeline_gap_map && bundle.timeline_gap_map.summary };
   out.bundleJson = JSON.stringify(bundle).length;
   const md = H.markdownReport();
-  out.markdown = { chars: md.length, sections: ['# HEARTMETRIC 분석 리포트', '## 3. 조건별 비교', '## 5. 스트림 타임라인 갭 맵', '## 7. 지표 정의와 경계'].every(s => md.includes(s)), q: md.includes('q_bh') };
+  out.markdown = { chars: md.length, sections: ['# HEARTMETRIC 분석 리포트', '## 3. 조건별 비교', '## 5. 스트림 타임라인 갭 맵', '## 6. 혼합효과모형', '## 8. 지표 정의와 경계'].every(s => md.includes(s)), q: md.includes('q_bh') };
 
   // ---- v0.3: BH-FDR / Holm beside the raw p
   const ps = [0.001, 0.008, 0.039, 0.041, 0.042, 0.06, 0.074, 0.205, 0.212, 0.216, 0.222, 0.251];
@@ -178,10 +178,88 @@ CHECK = r"""
   out.uiOvernightDemo = { files: H.state.files.length, mode: H.state.alignment && H.state.alignment.mode,
     rows: H.state.rows.length, gapCells: H.state.gapMap ? H.state.gapMap.summary.cells : 0,
     bundleGap: H.buildBundle().timeline_gap_map ? H.buildBundle().timeline_gap_map.summary.cells_missing : null };
+
+  // ---- v0.4: random-intercept mixed model, ICC, R², per-subject slopes
+  const compat = __COMPAT__;
+  const cm = H.fitMixedModel(compat, 'sbp', 'condition');
+  const cmSlope = H.fitMixedModel(compat, 'sbp', 'env_load');
+  out.mixedCompat = {
+    available: cm.available, nObs: cm.nObs, nSubjects: cm.nSubjects,
+    term: cm.terms[1].term, beta: cm.terms[1].beta, se: cm.terms[1].se,
+    ciLow: cm.terms[1].ciLow, ciHigh: cm.terms[1].ciHigh, p: cm.terms[1].p, z: cm.terms[1].z,
+    icc: cm.icc, r2m: cm.r2Marginal, r2c: cm.r2Conditional, variance: cm.variance,
+    slope: { beta: cmSlope.terms[1].beta, se: cmSlope.terms[1].se, icc: cmSlope.icc },
+  };
+  const cs = H.subjectSlopes(compat, 'sbp', 'env_load');
+  out.mixedSlopes = { available: cs.available, summary: cs.summary,
+    first: cs.subjects[0], ids: cs.subjects.map(row => [row.subject_id, row.slope]) };
+  const cw = H.withinSubject(compat, ['sbp'], 'urban');
+  out.mixedWithin = cw.summary.sbp;
+  const cz = H.addWithinSubjectZ(compat, ['sbp']);
+  out.mixedRowZ = { mean: cz.reduce((sum, row) => sum + row.sbp_wsz, 0) / cz.length };
+
+  const refused = H.fitMixedModel(
+    [{ subject_id: 'A', condition: 'urban', sbp: 130 }, { subject_id: 'B', condition: 'forest', sbp: 125 }],
+    'sbp', 'condition');
+  out.mixedRefused = { available: refused.available, reason: refused.reason };
+
+  // the cohort demo drives renderFiles → mergeStreams → renderAll → renderMixed
+  H.loadCohortDemo();
+  H.renderMixed();
+  const cohortMixed = H.mixedEffects(H.state.rows);
+  const cohortBundle = H.buildBundle();
+  out.uiMixedCohort = {
+    rows: H.state.rows.length,
+    available: cohortMixed.available,
+    models: cohortMixed.models.length,
+    primary: cohortMixed.primary,
+    icc: cohortMixed.models[0].icc,
+    bundleMixed: cohortBundle.mixed_effects.available,
+    bundleModels: cohortBundle.mixed_effects.models.length,
+    schema: cohortBundle.meta.schema_version,
+    slopes: cohortBundle.subject_slopes.length,
+    within: cohortBundle.within_subject.available,
+    rowZ: Object.prototype.hasOwnProperty.call(cohortBundle.series[0], 'sbp_wsz'),
+    status: document.getElementById('mixedStatus').textContent,
+  };
+  const cohortMd = H.markdownReport();
+  out.mixedMarkdown = ['## 6. 혼합효과모형 & 피험자별 민감도', '### 6.1 피험자별 민감도 기울기',
+    '### 6.2 피험자 내 Z-score', '## 7. 조건별 평균', '## 8. 지표 정의와 경계'].every((s) => cohortMd.includes(s));
   return out;
 })()
 """
 
+
+COMPAT_ROWS = [
+    {"subject_id": s, "condition": c, "env_load": e, "sbp": 125 + off + (-5.0 if c == "forest" else 0.0) + k * e + noise}
+    for s, off, k in (("A", 0.0, 10.0), ("B", 6.0, 4.0), ("C", -4.0, 18.0), ("D", 3.0, -6.0))
+    for c, e, noise in zip(
+        ("urban", "forest", "urban", "forest", "urban", "forest"),
+        (0.1, 0.6, 0.2, 0.5, 0.3, 0.4),
+        (-2.0, 1.0, 0.5, -1.0, 2.0, -0.5),
+    )
+]
+
+#: Values produced by heartmetric_core.mixed (and checked against statsmodels in
+#: tests/test_mixed.py) for COMPAT_ROWS — the cross-language parity fixture.
+EXPECTED_MIXED = {
+    "beta": -3.3833333333333644,
+    "se": 1.069588918025676,
+    "p": 0.0015604024368225623,
+    "icc": 0.49239633966237695,
+    "r2m": 0.18088330095185487,
+    "r2c": 0.5842133653194903,
+    "var_subject": 6.658480162953939,
+    "var_resid": 6.8641227213800144,
+    "slope_beta": -4.071428571428388,
+    "slope_se": 3.754660554975121,
+    "slope_icc": 0.3842371001267822,
+    "slope_median": -3.5714285714285774,
+    "slope_min": -16.571428571428573,
+    "slope_max": 7.428571428571433,
+    "within_delta": -1.6916666666666593,
+    "within_abs_z": 0.5168025944173209,
+}
 
 EXPECTED_BH = [0.012, 0.048, 0.1008, 0.1008, 0.1008, 0.12, 0.12686, 0.24218, 0.24218,
                0.24218, 0.24218, 0.251]
@@ -196,7 +274,7 @@ def verify(result: dict) -> list[str]:
         if not condition:
             failures.append(f"{label}{(': ' + detail) if detail else ''}")
 
-    check("version 0.3.0", result.get("version") == "0.3.0" and result.get("schema") == "0.3.0",
+    check("version 0.4.0", result.get("version") == "0.4.0" and result.get("schema") == "0.4.0",
           str(result.get("version")))
     check("demo rows", result["demo"]["rows"] > 0)
     check("welch row", result["unpaired"]["n"] == 1)
@@ -205,7 +283,7 @@ def verify(result: dict) -> list[str]:
     check("alignment matched", result["alignment"]["matched"] > 0)
     check("three csv joined", result["threeCsv"]["sbp"] == 126 and result["threeCsv"]["rmssd"] == 44)
     check("zero tolerance unmatched", result["zeroTolerance"]["matched"] == 0)
-    check("bundle schema", result["bundle"]["schema"] == "0.3.0", str(result["bundle"]["schema"]))
+    check("bundle schema", result["bundle"]["schema"] == "0.4.0", str(result["bundle"]["schema"]))
     check("markdown sections", result["markdown"]["sections"] is True)
     check("markdown q column", result["markdown"]["q"] is True)
 
@@ -235,6 +313,54 @@ def verify(result: dict) -> list[str]:
 
     ui = result["uiOvernightDemo"]
     check("UI overnight demo", ui["mode"] == "overnight_morning" and ui["rows"] > 0 and ui["gapCells"] > 0, str(ui))
+
+    # ---- v0.4 parity: JS engine vs the Python constants above
+    mixed_result = result["mixedCompat"]
+    expected = EXPECTED_MIXED
+
+    def close(label: str, value: float, target: float, rel: float = 1e-6, abs_tol: float = 1e-9) -> None:
+        check(label, value is not None and abs(value - target) <= max(abs_tol, abs(target) * rel),
+              f"{value} vs {target}")
+
+    check("mixed available", mixed_result["available"] and mixed_result["nObs"] == 24 and mixed_result["nSubjects"] == 4, str(mixed_result))
+    check("mixed term", mixed_result["term"] == "condition[forest]")
+    close("mixed beta", mixed_result["beta"], expected["beta"])
+    close("mixed se", mixed_result["se"], expected["se"])
+    close("mixed p", mixed_result["p"], expected["p"], rel=1e-4, abs_tol=1e-9)
+    close("mixed icc", mixed_result["icc"], expected["icc"])
+    close("mixed r2m", mixed_result["r2m"], expected["r2m"])
+    close("mixed r2c", mixed_result["r2c"], expected["r2c"])
+    close("mixed var subject", mixed_result["variance"]["subject"], expected["var_subject"], rel=1e-6)
+    close("mixed var residual", mixed_result["variance"]["residual"], expected["var_resid"], rel=1e-6)
+    close("continuous slope beta", mixed_result["slope"]["beta"], expected["slope_beta"])
+    close("continuous slope se", mixed_result["slope"]["se"], expected["slope_se"], rel=1e-4)
+    close("continuous slope icc", mixed_result["slope"]["icc"], expected["slope_icc"])
+
+    slopes_result = result["mixedSlopes"]
+    check("subject slopes available", slopes_result["available"] and slopes_result["summary"]["n_subjects"] == 4)
+    close("slope median", slopes_result["summary"]["median_slope"], expected["slope_median"], abs_tol=1e-6)
+    close("slope min", slopes_result["summary"]["min_slope"], expected["slope_min"], abs_tol=1e-6)
+    close("slope max", slopes_result["summary"]["max_slope"], expected["slope_max"], abs_tol=1e-6)
+    check("slope high/low split", slopes_result["summary"]["n_high"] == 2 and slopes_result["summary"]["n_low"] == 2,
+          str(slopes_result["summary"]))
+    check("steepest subject first", slopes_result["first"]["subject_id"] == "C", str(slopes_result["first"]))
+    close("slope r", slopes_result["first"]["r"], 0.473354, rel=1e-4, abs_tol=1e-6)
+
+    within_result = result["mixedWithin"]
+    close("within delta", within_result["mean_delta"], expected["within_delta"])
+    close("within |z|", within_result["mean_abs_z"], expected["within_abs_z"])
+    check("within n", within_result["n_with_baseline"] == 4)
+    check("row z centred", abs(result["mixedRowZ"]["mean"]) < 1e-9, str(result["mixedRowZ"]))
+
+    refused = result["mixedRefused"]
+    check("one row per subject refused", refused["available"] is False and "one row" in str(refused["reason"]), str(refused))
+
+    ui_mixed = result["uiMixedCohort"]
+    check("UI cohort mixed", ui_mixed["available"] and ui_mixed["models"] == 10 and ui_mixed["primary"] == "sbp ~ condition", str(ui_mixed))
+    check("UI cohort bundle", ui_mixed["schema"] == "0.4.0" and ui_mixed["bundleMixed"] and ui_mixed["bundleModels"] == 10, str(ui_mixed))
+    check("UI cohort slopes/within/row z", ui_mixed["slopes"] == 2 and ui_mixed["within"] and ui_mixed["rowZ"], str(ui_mixed))
+    check("UI mixed panel status", "명" in str(ui_mixed["status"]), str(ui_mixed.get("status")))
+    check("mixed markdown chapter", result["mixedMarkdown"] is True)
     return failures
 
 
@@ -243,7 +369,8 @@ def main() -> int:
     ctx.eval(DOM_STUB)
     ctx.eval(APP)
     script = (
-        CHECK.replace("__CSV_BP__", json.dumps(json.dumps(CSV_BP)))
+        CHECK.replace("__COMPAT__", json.dumps(COMPAT_ROWS))
+        .replace("__CSV_BP__", json.dumps(json.dumps(CSV_BP)))
         .replace("__CSV_WEAR__", json.dumps(json.dumps(CSV_WEAR)))
         .replace("__CSV_ENV__", json.dumps(json.dumps(CSV_ENV)))
     )

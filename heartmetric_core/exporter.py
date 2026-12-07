@@ -21,7 +21,7 @@ import pandas as pd
 from .schema import STANDARD_COLUMNS
 
 LICENSE_LINE = "MIT License · Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National University"
-SCHEMA_VERSION_FALLBACK = "0.3.0"
+SCHEMA_VERSION_FALLBACK = "0.4.0"
 
 
 def _frame_from_records(records: Any, columns: list[str] | None = None) -> pd.DataFrame:
@@ -109,6 +109,69 @@ def alignment_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def mixed_effects_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
+    """Random-intercept models as one row per fixed-effect term."""
+    block = bundle.get("mixed_effects") or {}
+    if not isinstance(block, dict) or not block.get("available"):
+        reason = block.get("reason") if isinstance(block, dict) else None
+        if not reason:
+            return pd.DataFrame()
+        return pd.DataFrame(
+            [{"outcome": None, "predictor": None, "term": "unavailable", "note": reason}]
+        )
+    rows = []
+    for model in block.get("models", []):
+        for term in model.get("terms", []):
+            rows.append(
+                {
+                    "outcome": model.get("outcome"),
+                    "predictor": model.get("predictor"),
+                    "type": model.get("type"),
+                    "reference": model.get("reference"),
+                    "term": term.get("term"),
+                    "beta": term.get("beta"),
+                    "se": term.get("se"),
+                    "ci_low": term.get("ci_low"),
+                    "ci_high": term.get("ci_high"),
+                    "z": term.get("z"),
+                    "p_value": term.get("p_value"),
+                    "icc": model.get("icc"),
+                    "r2_marginal": model.get("r2_marginal"),
+                    "r2_conditional": model.get("r2_conditional"),
+                    "n_obs": model.get("n_obs"),
+                    "n_subjects": model.get("n_subjects"),
+                    "singular": model.get("singular"),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def subject_slopes_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
+    """Per-subject sensitivity slopes, one row per subject and model."""
+    blocks = bundle.get("subject_slopes") or []
+    if isinstance(blocks, dict):
+        blocks = [blocks]
+    rows = []
+    for block in blocks:
+        if not isinstance(block, dict) or not block.get("available"):
+            continue
+        for subject in block.get("subjects", []):
+            rows.append(
+                {
+                    "outcome": block.get("outcome"),
+                    "predictor": block.get("predictor"),
+                    "subject_id": subject.get("subject_id"),
+                    "n": subject.get("n"),
+                    "slope": subject.get("slope"),
+                    "r": subject.get("r"),
+                    "mean_outcome": subject.get("mean_outcome"),
+                    "mean_predictor": subject.get("mean_predictor"),
+                    "sensitivity": subject.get("sensitivity"),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
 def bundle_frames(bundle: Mapping[str, Any]) -> Dict[str, pd.DataFrame]:
     """Turn an analysis bundle into the sheet set used by both exporters."""
     summary = bundle.get("summary") or {}
@@ -131,6 +194,8 @@ def bundle_frames(bundle: Mapping[str, Any]) -> Dict[str, pd.DataFrame]:
         "Conditions": _frame_from_records(bundle.get("conditions")),
         "Exposure": _frame_from_records(bundle.get("exposure")),
         "Comparison": _frame_from_records(bundle.get("comparison")),
+        "MixedEffects": mixed_effects_frame(bundle),
+        "SubjectSlopes": subject_slopes_frame(bundle),
         "Daily": _frame_from_records(bundle.get("daily")),
         "Correlations": _frame_from_records(bundle.get("correlations")),
         "Methodology": methodology_frame(bundle),
@@ -158,8 +223,8 @@ def _readme_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
         ("", ""),
         (
             "Sheets",
-            "Summary · Quality · Alignment · GapMap · Conditions · Exposure · Comparison · Daily · "
-            "Correlations · Methodology · Readings",
+            "Summary · Quality · Alignment · GapMap · Conditions · Exposure · Comparison · "
+            "MixedEffects · SubjectSlopes · Daily · Correlations · Methodology · Readings",
         ),
         ("Indices", "MAP = DBP + (SBP−DBP)/3 · PP = SBP−DBP · Dipping = (day−night)/day × 100"),
         ("", "HRV recovery = night RMSSD / day RMSSD × 100 (baseline named in the Summary sheet)"),
@@ -169,6 +234,12 @@ def _readme_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
             "Statistics",
             "Welch t (independent) · paired t with d_z, sign-flip permutation and exact sign test "
             "(subject-level when subject_id exists) · Pearson r + Spearman ρ + OLS slope",
+        ),
+        (
+            "Mixed model",
+            "Random-intercept LMM outcome ~ predictor + (1 | subject_id) by REML (Laird & Ware 1982); "
+            "ICC = σ²_subject/(σ²_subject+σ²_resid); Nakagawa & Schielzeth (2013) marginal/conditional R²; "
+            "Wald z p (small samples: prefer a parametric bootstrap)",
         ),
         (
             "Multiple comparison",
@@ -231,7 +302,7 @@ def to_excel(
     frames = bundle_frames(bundle)
     order = sheet_order or [
         "Summary", "Quality", "Alignment", "GapMap", "Conditions", "Exposure", "Comparison",
-        "Daily", "Correlations", "Methodology", "Readings",
+        "MixedEffects", "SubjectSlopes", "Daily", "Correlations", "Methodology", "Readings",
     ]
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
@@ -359,6 +430,9 @@ def to_markdown(bundle: Mapping[str, Any], path: str | Path | None = None) -> st
     conditions = _frame_from_records(bundle.get("conditions"))
     alignment = bundle.get("alignment") or meta.get("alignment") or {}
     gap_map = bundle.get("timeline_gap_map") if isinstance(bundle.get("timeline_gap_map"), dict) else {}
+    mixed_block = bundle.get("mixed_effects") if isinstance(bundle.get("mixed_effects"), dict) else {}
+    slopes_block = bundle.get("subject_slopes") if isinstance(bundle.get("subject_slopes"), list) else []
+    within_block = bundle.get("within_subject") if isinstance(bundle.get("within_subject"), dict) else {}
     multiple_comparison = bundle.get("multiple_comparison") or meta.get("multiple_comparison") or {}
     methodology = methodology_frame(bundle)
     comparison_meta = meta.get("comparison") or {}
@@ -367,7 +441,7 @@ def to_markdown(bundle: Mapping[str, Any], path: str | Path | None = None) -> st
     lines.append("# HEARTMETRIC 분석 리포트")
     lines.append("")
     lines.append(
-        f"**FEI · HEL Lab, 경상국립대학교** · v{meta.get('heartmetric_version', '0.3.0')} "
+        f"**FEI · HEL Lab, 경상국립대학교** · v{meta.get('heartmetric_version', '0.4.0')} "
         f"(bundle schema {meta.get('schema_version', SCHEMA_VERSION_FALLBACK)})  "
     )
     lines.append(f"생성: {meta.get('generated_at', '—')} · 100% 로컬 실행 · MIT License")
@@ -524,12 +598,110 @@ def to_markdown(bundle: Mapping[str, Any], path: str | Path | None = None) -> st
         lines.append("_스트림을 2개 이상 결합하면 일자×스트림 갭 맵이 만들어집니다._")
     lines.append("")
 
-    lines.append("## 6. 조건별 평균")
+    # -------------------------------------------------- v0.4 mixed effects
+    lines.append("## 6. 혼합효과모형 & 피험자별 민감도")
+    lines.append("")
+    if mixed_block.get("available"):
+        lines.append(
+            "랜덤 절편 선형혼합효과모형 `outcome ~ predictor + (1 | subject_id)` — 분산성분은 REML로 "
+            "추정했습니다(Laird & Ware 1982). 같은 사람의 반복 측정을 독립으로 세지 않도록 "
+            "사람마다 하나의 절편을 두었고, **ICC**는 전체 분산 중 사람 사이 고정 차이의 비중, "
+            "**R²m / R²c**는 Nakagawa & Schielzeth (2013)의 marginal(고정효과만)·conditional(랜덤 절편 포함) "
+            "설명 분산입니다."
+        )
+        lines.append("")
+        lines.append(
+            f"적합 모형 {len(mixed_block.get('models') or [])}개 · 관측 {mixed_block.get('n_obs')} · "
+            f"피험자 {mixed_block.get('n_subjects')}명 · 기준 조건 {mixed_block.get('reference')}"
+        )
+        lines.append("")
+        lines.append(
+            "| 결과 | 예측변수 | 항 | β | SE | 95% CI | z | p | ICC | R²m | R²c | n (관측/피험자) |"
+        )
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        for model in mixed_block.get("models") or []:
+            for term in model.get("terms") or []:
+                if term.get("term") == "(Intercept)":
+                    continue
+                lines.append(
+                    f"| {model.get('outcome')} | {model.get('predictor')} | {term.get('term')} | "
+                    f"{_fmt(term.get('beta'), 3)} | {_fmt(term.get('se'), 3)} | "
+                    f"{_fmt(term.get('ci_low'), 3)} … {_fmt(term.get('ci_high'), 3)} | "
+                    f"{_fmt(term.get('z'), 2)} | {_fmt_p(term.get('p_value'))} | "
+                    f"{_fmt(model.get('icc'), 3)} | {_fmt(model.get('r2_marginal'), 3)} | "
+                    f"{_fmt(model.get('r2_conditional'), 3)} | "
+                    f"{model.get('n_obs')}/{model.get('n_subjects')} |"
+                )
+        lines.append("")
+        lines.append(
+            "p는 추정된 분산성분을 조건으로 한 Wald z입니다. 피험자 수가 적으면 반보수적이므로 "
+            "소표본에서는 모수 부트스트랩을 권합니다. 피험자당 1행뿐이면 랜덤 절편을 식별할 수 없어 "
+            "모형을 적합하지 않고 사유를 남깁니다."
+        )
+        skipped = mixed_block.get("skipped") or {}
+        if skipped:
+            lines.append("")
+            lines.append(
+                "적합하지 않은 모형: " + ", ".join(f"`{key}` — {reason}" for key, reason in skipped.items())
+            )
+        if slopes_block:
+            lines.append("")
+            lines.append("### 6.1 피험자별 민감도 기울기")
+            lines.append("")
+            for block in slopes_block:
+                summary = block.get("summary") or {}
+                lines.append(
+                    f"**{block.get('outcome')} ~ {block.get('predictor')}** — 피험자 {summary.get('n_subjects')}명 · "
+                    f"기울기 중앙값 {_fmt(summary.get('median_slope'), 3)} · 범위 "
+                    f"{_fmt(summary.get('min_slope'), 3)} … {_fmt(summary.get('max_slope'), 3)} · "
+                    f"high {summary.get('n_high')} / low {summary.get('n_low')}"
+                )
+                lines.append("")
+                lines.append("| 피험자 | n | 기울기 | r | 평균 결과 | 민감도 |")
+                lines.append("| --- | --- | --- | --- | --- | --- |")
+                for subject in block.get("subjects") or []:
+                    lines.append(
+                        f"| {subject.get('subject_id')} | {subject.get('n')} | "
+                        f"{_fmt(subject.get('slope'), 3)} | {_fmt(subject.get('r'), 3)} | "
+                        f"{_fmt(subject.get('mean_outcome'), 2)} | {subject.get('sensitivity')} |"
+                    )
+                lines.append("")
+                lines.append(
+                    "기울기는 한 사람 안에서 계산한 탐색 지표입니다. high/low는 중앙값 기준의 서술적 "
+                    "분할이며 임상 민감군의 정의가 아닙니다."
+                )
+                lines.append("")
+        if within_block.get("available"):
+            lines.append("### 6.2 피험자 내 Z-score · 기준 조건 Δ")
+            lines.append("")
+            within_summary = within_block.get("summary") or {}
+            if within_summary:
+                lines.append("| 지표 | 피험자 | 피험자 내 SD 평균 | 기준 Δ 평균 | Δ SD | |z| 평균 |")
+                lines.append("| --- | --- | --- | --- | --- | --- |")
+                for metric, entry in within_summary.items():
+                    lines.append(
+                        f"| {metric} | {entry.get('n_subjects')} | {_fmt(entry.get('mean_within_sd'), 3)} | "
+                        f"{_fmt(entry.get('mean_delta'), 3)} | {_fmt(entry.get('sd_delta'), 3)} | "
+                        f"{_fmt(entry.get('mean_abs_z'), 3)} |"
+                    )
+                lines.append("")
+            lines.append(
+                f"각 값은 그 사람의 평균·SD로 표준화했고(z), Δ는 **{within_block.get('baseline')}** 조건의 "
+                "그 사람 평균 대비입니다. 1회만 측정된 사람은 z가 없습니다."
+            )
+            lines.append("")
+    else:
+        lines.append(
+            f"_혼합효과모형을 적합하지 않았습니다 — {mixed_block.get('reason') or '피험자 정보를 확인할 수 없습니다'}._"
+        )
+        lines.append("")
+
+    lines.append("## 7. 조건별 평균")
     lines.append("")
     lines.append(_markdown_table(conditions))
     lines.append("")
 
-    lines.append("## 7. 지표 정의와 경계")
+    lines.append("## 8. 지표 정의와 경계")
     lines.append("")
     lines.append("| 지표 | 구분 | 수식 | 경계 |")
     lines.append("| --- | --- | --- | --- |")
@@ -538,7 +710,7 @@ def to_markdown(bundle: Mapping[str, Any], path: str | Path | None = None) -> st
             f"| {row.get('label')} | {row.get('kind')} | {row.get('formula') or '—'} | {row.get('boundary') or '—'} |"
         )
     lines.append("")
-    lines.append(f"인용: FEI · HEL Lab, Gyeongsang National University. (2026). HEARTMETRIC (v{meta.get('heartmetric_version', '0.3.0')}). MIT License.")
+    lines.append(f"인용: FEI · HEL Lab, Gyeongsang National University. (2026). HEARTMETRIC (v{meta.get('heartmetric_version', '0.4.0')}). MIT License.")
     lines.append("")
 
     text = "\n".join(lines)

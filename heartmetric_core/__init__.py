@@ -5,7 +5,23 @@ pressure, wearable heart rate / HRV, and environmental exposure — onto one
 standard table so that the same analysis can be reproduced from a notebook, an
 API call or the in-browser workbench.
 
-v0.3.0 adds what a study reports after the first result — how many tests were
+v0.4.0 asks the question every repeated-measures study has to answer before a
+p-value means anything: are those rows independent people or the same people
+measured again?
+
+* ``mixed.fit_random_intercept`` / ``mixed.mixed_effects`` — random-intercept
+  linear mixed model ``outcome ~ predictor + (1 | subject_id)`` fitted by REML
+  (Laird & Ware 1982), with ICC and Nakagawa & Schielzeth (2013) marginal /
+  conditional R², and an explicit ``available: false, reason: ...`` when the
+  design cannot identify the random effect;
+* ``mixed.subject_slopes`` — per-subject sensitivity slopes (n ≥ 3) with a
+  median split that is stated as descriptive;
+* ``mixed.within_subject_z`` — within-subject z-scores and Δ against a named
+  baseline condition, per row and per subject;
+* ``exporter`` — ``MixedEffects`` / ``SubjectSlopes`` sheets, a mixed-effects
+  chapter in the Markdown report, and ``schema_version "0.4.0"``.
+
+v0.3.0 added what a study reports after the first result — how many tests were
 run, which nights are actually covered, and how a nightly aggregate is joined to
 a morning cuff:
 
@@ -46,7 +62,7 @@ License: MIT · Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National Universit
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from . import (  # noqa: E402
     align,
@@ -54,6 +70,7 @@ from . import (  # noqa: E402
     exporter,
     loader,
     metrics,
+    mixed,
     pipeline,
     provenance,
     stats,
@@ -94,6 +111,15 @@ from .pipeline import (  # noqa: E402
     demo_bundle,
     demo_overnight,
     demo_streams,
+)
+from .mixed import (  # noqa: E402
+    add_within_subject_z,
+    fit_model,
+    fit_random_intercept,
+    mixed_effects,
+    subject_slopes,
+    summarize_mixed,
+    within_subject_z,
 )
 from .provenance import METHODOLOGY, REFERENCES, methodology  # noqa: E402
 from .schema import STANDARD_COLUMNS  # noqa: E402
@@ -176,6 +202,13 @@ __all__ = [
     "linear_regression",
     "correlation_profile",
     "correlation_table",
+    "fit_random_intercept",
+    "fit_model",
+    "mixed_effects",
+    "within_subject_z",
+    "add_within_subject_z",
+    "subject_slopes",
+    "summarize_mixed",
     "to_csv",
     "to_csv_dir",
     "to_excel",
@@ -187,6 +220,7 @@ __all__ = [
     "loader",
     "cleaner",
     "metrics",
+    "mixed",
     "stats",
     "exporter",
     "pipeline",

@@ -451,6 +451,7 @@ def time_series(frame: pd.DataFrame) -> List[Dict[str, Any]]:
     columns = [
         TIMESTAMP, SUBJECT, CONDITION, "sbp", "dbp", "map", "pp", "hr", "rmssd", "sdnn",
         "pm25", "temp_c", "green_index", "env_load", FLAGS,
+        "sbp_wsz", "dbp_wsz", "hr_wsz", "rmssd_wsz", "sdnn_wsz", "env_load_wsz",
     ]
     present = [c for c in columns if c in frame.columns]
     working = frame[present].copy()

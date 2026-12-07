@@ -22,14 +22,14 @@ def overnight_bundle():
 
 
 def test_schema_version_is_030(bundle):
-    assert SCHEMA_VERSION == "0.3.0"
-    assert bundle["meta"]["schema_version"] == "0.3.0"
+    assert SCHEMA_VERSION == "0.4.0"
+    assert bundle["meta"]["schema_version"] == "0.4.0"
 
 
 def test_json_bundle_carries_gap_map_and_multiple_comparison(bundle, tmp_path):
     path = exporter.to_json(bundle, tmp_path / "bundle.json")
     payload = json.loads(open(path, encoding="utf-8").read())
-    assert payload["meta"]["schema_version"] == "0.3.0"
+    assert payload["meta"]["schema_version"] == "0.4.0"
     gap = payload["timeline_gap_map"]
     assert gap["summary"]["cells"] == len(gap["cells"])
     assert gap["summary"]["streams"] == 3
@@ -52,8 +52,8 @@ def test_gap_map_frame_is_a_sheet(bundle):
 def test_markdown_report_has_the_gap_section_and_adjusted_columns(bundle):
     text = exporter.to_markdown(bundle)
     assert "## 5. 스트림 타임라인 갭 맵" in text
-    assert "## 6. 조건별 평균" in text
-    assert "## 7. 지표 정의와 경계" in text
+    assert "## 7. 조건별 평균" in text
+    assert "## 8. 지표 정의와 경계" in text
     assert "q_value_bh" in text and "p_holm" in text
     assert "다중 비교: 가족 크기 m = " in text
     assert "Benjamini & Hochberg 1995" in text

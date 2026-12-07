@@ -156,6 +156,34 @@ def _print_bundle(bundle: dict) -> None:
             f"  {row['metric']:>5}: {row['mean_a']} vs {row['mean_b']} "
             f"(Δ {row['diff']}, d={row['cohens_d']}{dz_text}, {p_text}{perm_text}{adjusted}, by {row.get('paired_by')})"
         )
+    mixed_block = bundle.get("mixed_effects") or {}
+    if mixed_block.get("available"):
+        print(
+            f"mixed model (1|subject): {len(mixed_block.get('models') or [])} models · "
+            f"n={mixed_block.get('n_obs')} / {mixed_block.get('n_subjects')} subjects"
+        )
+        for model in mixed_block.get("models") or []:
+            terms = [term for term in model.get("terms") or [] if term.get("term") != "(Intercept)"]
+            if not terms:
+                continue
+            term = terms[0]
+            p_text = "p=—"
+            if term.get("p_value") is not None:
+                p_text = "p<0.0001" if term["p_value"] < 0.0001 else f"p={term['p_value']:.4f}"
+            print(
+                f"  {model['outcome']:>5} ~ {model['predictor']:<12} {term['term']:<22} "
+                f"β={term['beta']:.3f} SE={term['se']:.3f} {p_text} · "
+                f"ICC={model['icc']:.3f} R²m={model['r2_marginal']:.3f} R²c={model['r2_conditional']:.3f}"
+            )
+        for block in bundle.get("subject_slopes") or []:
+            summary = block.get("summary") or {}
+            print(
+                f"  slopes {block['outcome']} ~ {block['predictor']}: "
+                f"n={summary.get('n_subjects')} subjects · median={summary.get('median_slope')} "
+                f"(range {summary.get('min_slope')} … {summary.get('max_slope')})"
+            )
+    elif mixed_block.get("reason"):
+        print(f"mixed model: not applicable — {mixed_block['reason']}")
     correlations = bundle.get("correlations") or []
     if correlations:
         print("correlations (r / rho / slope per x unit):")

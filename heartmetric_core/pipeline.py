@@ -9,12 +9,12 @@ from typing import Any, Dict, Optional
 import numpy as np
 import pandas as pd
 
-from . import __version__, cleaner, loader, metrics, provenance, stats
+from . import __version__, cleaner, loader, metrics, mixed, provenance, stats
 from .schema import CONDITION, SUBJECT, TIMESTAMP
 
 #: Version of the exported bundle format (independent of the package version so a
 #: reader can tell a schema change from a feature addition).
-SCHEMA_VERSION = "0.3.0"
+SCHEMA_VERSION = "0.4.0"
 
 #: Metrics compared between conditions. They are tested as one family, so the
 #: exported table carries BH-FDR q-values and Holm-adjusted p beside the raw p.
@@ -80,7 +80,34 @@ def analyze(
     )
     daily = metrics.daily_table(cleaned)
     correlations = stats.correlation_table(cleaned)
-    series = metrics.time_series(cleaned)
+    series = metrics.time_series(mixed.add_within_subject_z(cleaned))
+
+    # v0.4.0: repeated measures are people, not rows. The random-intercept model
+    # keeps each subject's offset out of the standard error; the within-subject
+    # z and per-subject slopes show the same data from inside one person.
+    mixed_block = mixed.mixed_effects(
+        cleaned,
+        subject_column=subject_column,
+        condition_column="condition",
+        group_a=group_a,
+        group_b=group_b,
+    )
+    slope_predictor = "env_load" if "env_load" in cleaned.columns else "pm25"
+    slope_blocks = []
+    for slope_outcome in ("sbp", "rmssd"):
+        if slope_outcome in cleaned.columns:
+            payload = mixed.subject_slopes(
+                cleaned, slope_outcome, slope_predictor, subject_column=subject_column
+            )
+            if payload.get("available"):
+                slope_blocks.append(payload)
+    within_subject = mixed.within_subject_z(
+        cleaned,
+        ["sbp", "dbp", "hr", "rmssd", "sdnn", "env_load"],
+        subject_column=subject_column,
+        condition_column="condition",
+        baseline=group_b,
+    )
 
     subject_count = (
         int(cleaned[SUBJECT].dropna().nunique()) if SUBJECT in cleaned.columns else 0
@@ -109,6 +136,13 @@ def analyze(
             },
             "night_window": f"{night[0]:02d}:00–{night[1]:02d}:00",
             "multiple_comparison": multiple_comparison,
+            "mixed_effects": {
+                "available": bool(mixed_block.get("available")),
+                "primary": mixed_block.get("primary"),
+                "n_models": len(mixed_block.get("models") or []),
+                "icc": (mixed_block.get("models") or [{}])[0].get("icc"),
+                "method": mixed_block.get("method"),
+            },
             "alignment": alignment,
             "disclaimer": "Research summary of the submitted series. Not a medical diagnosis; "
             "a cuff measurement and a clinician remain the reference.",
@@ -121,6 +155,9 @@ def analyze(
         "multiple_comparison": multiple_comparison,
         "daily": daily.to_dict(orient="records"),
         "correlations": correlations.to_dict(orient="records"),
+        "mixed_effects": mixed_block,
+        "subject_slopes": slope_blocks,
+        "within_subject": within_subject,
         "series": series,
         "methodology": provenance.methodology(),
     }
