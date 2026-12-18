@@ -248,8 +248,8 @@ def test_pipeline_bundle_carries_the_rri_block_and_pnn50():
     frame = _beat_frame(400, "2026-05-06 07:00:00", 900.0)
     loaded = loader.load_excel(_workbook_bytes({"RRI": frame}))
     bundle = pipeline.analyze_loaded(loaded)
-    assert bundle["meta"]["schema_version"] == "0.5.0"
-    assert bundle["meta"]["heartmetric_version"] == "0.5.0"
+    assert bundle["meta"]["schema_version"] == "0.6.0"
+    assert bundle["meta"]["heartmetric_version"] == "0.6.0"
     assert bundle["rri"]["rri_column"] == "RRI (ms)"
     assert bundle["meta"]["rri"]["epochs_kept"] == 2
     assert "pnn50" in bundle["methodology"]["indicators"]

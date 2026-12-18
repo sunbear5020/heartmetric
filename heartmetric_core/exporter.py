@@ -21,7 +21,7 @@ import pandas as pd
 from .schema import STANDARD_COLUMNS
 
 LICENSE_LINE = "MIT License · Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National University"
-SCHEMA_VERSION_FALLBACK = "0.5.0"
+SCHEMA_VERSION_FALLBACK = "0.6.0"
 
 
 def _frame_from_records(records: Any, columns: list[str] | None = None) -> pd.DataFrame:
@@ -147,7 +147,7 @@ def mixed_effects_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
 
 
 def subject_slopes_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
-    """Per-subject sensitivity slopes, one row per subject and model."""
+    """Per-subject sensitivity slopes with their own 95 % CI, one row per subject and model."""
     blocks = bundle.get("subject_slopes") or []
     if isinstance(blocks, dict):
         blocks = [blocks]
@@ -163,12 +163,117 @@ def subject_slopes_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
                     "subject_id": subject.get("subject_id"),
                     "n": subject.get("n"),
                     "slope": subject.get("slope"),
+                    "slope_se": subject.get("slope_se"),
+                    "slope_ci_low": subject.get("slope_ci_low"),
+                    "slope_ci_high": subject.get("slope_ci_high"),
+                    "slope_p": subject.get("slope_p"),
+                    "df": subject.get("df"),
                     "r": subject.get("r"),
                     "mean_outcome": subject.get("mean_outcome"),
                     "mean_predictor": subject.get("mean_predictor"),
                     "sensitivity": subject.get("sensitivity"),
                 }
             )
+    return pd.DataFrame(rows)
+
+
+def random_slope_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
+    """Random intercept vs random slope, one row per continuous exposure."""
+    block = bundle.get("mixed_effects") or {}
+    comparisons = block.get("random_slope") or [] if isinstance(block, dict) else []
+    rows = []
+    for item in comparisons:
+        if not isinstance(item, dict) or not item.get("available"):
+            continue
+        ri = item.get("random_intercept") or {}
+        rs = item.get("random_slope") or {}
+        ri_term = (ri.get("terms") or [{}, {}])[-1]
+        rs_term = (rs.get("terms") or [{}, {}])[-1]
+        lrt = item.get("lrt") or {}
+        covariance = item.get("covariance") or {}
+        notes = item.get("notes") or []
+        rows.append(
+            {
+                "outcome": item.get("outcome"),
+                "predictor": item.get("predictor"),
+                "n_obs": item.get("n_obs"),
+                "n_subjects": item.get("n_subjects"),
+                "beta_ri": ri_term.get("beta"),
+                "se_ri": ri_term.get("se"),
+                "aic_ri": (item.get("aic") or {}).get("random_intercept"),
+                "bic_ri": (item.get("bic") or {}).get("random_intercept"),
+                "beta_rs": rs_term.get("beta"),
+                "se_rs": rs_term.get("se"),
+                "aic_rs": (item.get("aic") or {}).get("random_slope"),
+                "bic_rs": (item.get("bic") or {}).get("random_slope"),
+                "delta_aic": (item.get("aic") or {}).get("delta"),
+                "delta_bic": (item.get("bic") or {}).get("delta"),
+                "lrt_2dloglik": lrt.get("statistic"),
+                "lrt_p": lrt.get("p_value"),
+                "lrt_p_naive_df2": lrt.get("p_value_naive_df2"),
+                "var_intercept": covariance.get("var_intercept"),
+                "cov_intercept_slope": covariance.get("cov_intercept_slope"),
+                "var_slope": covariance.get("var_slope"),
+                "sd_slope": covariance.get("sd_slope"),
+                "corr_intercept_slope": covariance.get("corr_intercept_slope"),
+                "preferred": item.get("preferred"),
+                "notes": "; ".join(str(note) for note in notes) if notes else None,
+            }
+        )
+    if rows:
+        return pd.DataFrame(rows)
+    skipped = block.get("random_slope_skipped") if isinstance(block, dict) else None
+    if skipped:
+        return pd.DataFrame(
+            [
+                {
+                    "outcome": item.get("outcome"),
+                    "predictor": item.get("predictor"),
+                    "preferred": "not_fitted",
+                    "notes": item.get("reason"),
+                }
+                for item in skipped
+            ]
+        )
+    return pd.DataFrame()
+
+
+def bootstrap_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
+    """Parametric bootstrap intervals and Monte Carlo p-values, one row per model."""
+    items = bundle.get("bootstrap") or []
+    if isinstance(items, dict):
+        items = [items]
+    rows = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if not item.get("available"):
+            rows.append(
+                {
+                    "outcome": item.get("outcome"),
+                    "predictor": item.get("predictor"),
+                    "available": False,
+                    "reason": item.get("reason"),
+                }
+            )
+            continue
+        rows.append(
+            {
+                "outcome": item.get("outcome"),
+                "predictor": item.get("predictor"),
+                "term": item.get("term"),
+                "model": item.get("model"),
+                "beta": item.get("beta"),
+                "ci_low": item.get("ci_low"),
+                "ci_high": item.get("ci_high"),
+                "p_value": item.get("p_value"),
+                "se_analytic": item.get("se_analytic"),
+                "n_boot": item.get("n_boot"),
+                "n_success": item.get("n_success"),
+                "seed": item.get("seed"),
+                "available": True,
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -224,6 +329,8 @@ def bundle_frames(bundle: Mapping[str, Any]) -> Dict[str, pd.DataFrame]:
         "Comparison": _frame_from_records(bundle.get("comparison")),
         "RRISummary": rri_frame(bundle),
         "MixedEffects": mixed_effects_frame(bundle),
+        "RandomSlope": random_slope_frame(bundle),
+        "Bootstrap": bootstrap_frame(bundle),
         "SubjectSlopes": subject_slopes_frame(bundle),
         "Daily": _frame_from_records(bundle.get("daily")),
         "Correlations": _frame_from_records(bundle.get("correlations")),
@@ -253,7 +360,8 @@ def _readme_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
         (
             "Sheets",
             "Summary · Quality · Alignment · GapMap · Conditions · Exposure · Comparison · "
-            "RRISummary · MixedEffects · SubjectSlopes · Daily · Correlations · Methodology · Readings",
+            "RRISummary · MixedEffects · RandomSlope · Bootstrap · SubjectSlopes · Daily · Correlations · "
+            "Methodology · Readings",
         ),
         ("Indices", "MAP = DBP + (SBP−DBP)/3 · PP = SBP−DBP · Dipping = (day−night)/day × 100"),
         (
@@ -273,8 +381,21 @@ def _readme_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
         (
             "Mixed model",
             "Random-intercept LMM outcome ~ predictor + (1 | subject_id) by REML (Laird & Ware 1982); "
+            "random-slope LMM outcome ~ predictor + (1 + predictor | subject_id) with an unstructured 2×2 "
+            "random-effect covariance, compared by AIC/BIC and a REML likelihood-ratio test "
+            "(½χ²₁+½χ²₂ boundary mixture; Self & Liang 1987, Stram & Lee 1994) — see RandomSlope; "
             "ICC = σ²_subject/(σ²_subject+σ²_resid); Nakagawa & Schielzeth (2013) marginal/conditional R²; "
-            "Wald z p (small samples: prefer a parametric bootstrap)",
+            "Wald z p (small samples: see Bootstrap)",
+        ),
+        (
+            "Per-subject slope",
+            "Each person's OLS slope with its own standard error and t(n−2) 95 % CI (SubjectSlopes); "
+            "the CI is that person's line, not a test of between-person differences — that is RandomSlope",
+        ),
+        (
+            "Bootstrap",
+            "Parametric bootstrap (seed 5020): percentile CI from data simulated at the fitted model, "
+            "Monte-Carlo p from simulations with the coefficient fixed at 0 (Efron & Tibshirani 1993)",
         ),
         (
             "Multiple comparison",
@@ -325,6 +446,28 @@ def _readme_frame(bundle: Mapping[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["item", "detail"])
 
 
+def _flatten_cells(frame: pd.DataFrame) -> pd.DataFrame:
+    """Turn list/dict cells into text so openpyxl can always write the sheet.
+
+    A row that carries several values in one field (the reasons a model was
+    skipped, the notes of a model comparison) must not take the whole workbook
+    down with ``Cannot convert […] to Excel`` — the values are joined into one
+    readable cell instead, and the JSON bundle keeps the structured form.
+    """
+    out = frame.copy()
+    for column in out.columns:
+        series = out[column]
+        if series.map(lambda value: isinstance(value, (list, tuple, set, dict))).any():
+            out[column] = series.map(
+                lambda value: (
+                    ", ".join(str(item) for item in value)
+                    if isinstance(value, (list, tuple, set))
+                    else (json.dumps(value, ensure_ascii=False) if isinstance(value, dict) else value)
+                )
+            )
+    return out
+
+
 def to_excel(
     bundle: Mapping[str, Any] | pd.DataFrame,
     path: str | Path | None = None,
@@ -337,8 +480,8 @@ def to_excel(
     frames = bundle_frames(bundle)
     order = sheet_order or [
         "Summary", "Quality", "Alignment", "GapMap", "Conditions", "Exposure", "Comparison",
-        "RRISummary", "MixedEffects", "SubjectSlopes", "Daily", "Correlations", "Methodology",
-        "Readings",
+        "RRISummary", "MixedEffects", "RandomSlope", "Bootstrap", "SubjectSlopes", "Daily",
+        "Correlations", "Methodology", "Readings",
     ]
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
@@ -347,6 +490,7 @@ def to_excel(
             frame = frames.get(name)
             if frame is None or frame.empty:
                 continue
+            frame = _flatten_cells(frame)
             frame.to_excel(writer, sheet_name=name[:31], index=False)
             worksheet = writer.sheets[name[:31]]
             for index, column in enumerate(frame.columns, start=1):
@@ -693,18 +837,25 @@ def to_markdown(bundle: Mapping[str, Any], path: str | Path | None = None) -> st
                     f"high {summary.get('n_high')} / low {summary.get('n_low')}"
                 )
                 lines.append("")
-                lines.append("| 피험자 | n | 기울기 | r | 평균 결과 | 민감도 |")
-                lines.append("| --- | --- | --- | --- | --- | --- |")
+                lines.append("| 피험자 | n | 기울기 | SE | 95% CI | p | r | 평균 결과 | 민감도 |")
+                lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
                 for subject in block.get("subjects") or []:
+                    ci_text = (
+                        f"{_fmt(subject.get('slope_ci_low'), 3)} … {_fmt(subject.get('slope_ci_high'), 3)}"
+                        if subject.get("slope_ci_low") is not None
+                        else "—"
+                    )
                     lines.append(
                         f"| {subject.get('subject_id')} | {subject.get('n')} | "
-                        f"{_fmt(subject.get('slope'), 3)} | {_fmt(subject.get('r'), 3)} | "
+                        f"{_fmt(subject.get('slope'), 3)} | {_fmt(subject.get('slope_se'), 3)} | "
+                        f"{ci_text} | {_fmt_p(subject.get('slope_p'))} | {_fmt(subject.get('r'), 3)} | "
                         f"{_fmt(subject.get('mean_outcome'), 2)} | {subject.get('sensitivity')} |"
                     )
                 lines.append("")
                 lines.append(
                     "기울기는 한 사람 안에서 계산한 탐색 지표입니다. high/low는 중앙값 기준의 서술적 "
-                    "분할이며 임상 민감군의 정의가 아닙니다."
+                    "분할이며 임상 민감군의 정의가 아닙니다. 각 사람의 95% 구간은 그 사람 자신의 잔차에서 "
+                    "나온 t(n−2) 구간이라, 관측이 적은 사람은 매우 넓습니다."
                 )
                 lines.append("")
         if within_block.get("available"):
@@ -724,6 +875,113 @@ def to_markdown(bundle: Mapping[str, Any], path: str | Path | None = None) -> st
             lines.append(
                 f"각 값은 그 사람의 평균·SD로 표준화했고(z), Δ는 **{within_block.get('baseline')}** 조건의 "
                 "그 사람 평균 대비입니다. 1회만 측정된 사람은 z가 없습니다."
+            )
+            lines.append("")
+
+        # ---------------------------------------- v0.6 random slope comparison
+        comparisons = [item for item in (mixed_block.get("random_slope") or []) if isinstance(item, dict)]
+        if comparisons:
+            lines.append("### 6.3 랜덤 기울기 모형 비교 — 개인차가 통계적으로 설명되는가")
+            lines.append("")
+            lines.append(
+                "랜덤 절편 모형 `outcome ~ predictor + (1 | subject_id)`과 랜덤 기울기 모형 "
+                "`outcome ~ predictor + (1 + predictor | subject_id)`을 같은 행에 적합해 비교했습니다. "
+                "2Δℓ은 REML 우도비이고 p는 경계 검정(½χ²₁ + ½χ²₂) 값입니다 — 피험자 수가 적으면 실제보다 "
+                "작게 나오기 쉬우므로 AIC·BIC 차이와 함께 읽으세요(Self & Liang 1987; Stram & Lee 1994)."
+            )
+            lines.append("")
+            lines.append(
+                "| 결과 | 예측변수 | β 절편모형 | β 기울기모형 | AIC (RI → RS) | ΔAIC | BIC (RI → RS) | 2Δℓ | p (경계) | p (χ²₂) | 기울기 분산 | 상관 | 선호 모형 |"
+            )
+            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+            for item in comparisons:
+                if not item.get("available"):
+                    lines.append(
+                        f"| {item.get('outcome')} | {item.get('predictor')} | — | — | — | — | — | — | — | — | — | — | 미적합 ({item.get('reason')}) |"
+                    )
+                    continue
+                aic = item.get("aic") or {}
+                bic = item.get("bic") or {}
+                lrt = item.get("lrt") or {}
+                covariance = item.get("covariance") or {}
+                ri_term = ((item.get("random_intercept") or {}).get("terms") or [{}, {}])[-1]
+                rs_term = ((item.get("random_slope") or {}).get("terms") or [{}, {}])[-1]
+                corr = covariance.get("corr_intercept_slope")
+                lines.append(
+                    f"| {item.get('outcome')} | {item.get('predictor')} | "
+                    f"{_fmt(ri_term.get('beta'), 3)} | {_fmt(rs_term.get('beta'), 3)} | "
+                    f"{_fmt(aic.get('random_intercept'), 2)} → {_fmt(aic.get('random_slope'), 2)} | "
+                    f"{_fmt(aic.get('delta'), 2)} | "
+                    f"{_fmt(bic.get('random_intercept'), 2)} → {_fmt(bic.get('random_slope'), 2)} | "
+                    f"{_fmt(lrt.get('statistic'), 2)} | {_fmt_p(lrt.get('p_value'))} | "
+                    f"{_fmt_p(lrt.get('p_value_naive_df2'))} | "
+                    f"{_fmt(covariance.get('var_slope'), 3)} | {_fmt(corr, 3)} | {item.get('preferred')} |"
+                )
+            lines.append("")
+            singular_items = [item for item in comparisons if any("특이점" in str(n) for n in (item.get("notes") or []))]
+            lines.append(
+                "특이점(기울기 분산 0 또는 |상관| ≈ 1)이 보고된 모형은 랜덤 기울기를 채택하지 않고 "
+                "랜덤 절편 모형을 답으로 유지합니다."
+                + (f" 이번에는 {len(singular_items)}개 모형이 특이점이었습니다." if singular_items else "")
+            )
+            lines.append("")
+        skipped_slopes = mixed_block.get("random_slope_skipped") or []
+        if skipped_slopes:
+            lines.append(
+                "랜덤 기울기를 적합하지 못한 모형: "
+                + ", ".join(
+                    f"`{item.get('outcome')} ~ {item.get('predictor')}` — {item.get('reason')}"
+                    for item in skipped_slopes
+                )
+            )
+            lines.append("")
+
+        bootstrap_items = [item for item in (bundle.get("bootstrap") or []) if isinstance(item, dict)]
+        if bootstrap_items:
+            lines.append("### 6.4 모수 부트스트랩 — 소표본에서의 β")
+            lines.append("")
+            lines.append(
+                "| 결과 | 예측변수 | 항 | β | 부트스트랩 95% CI | p (부트스트랩) | Wald SE | B (성공) | seed |"
+            )
+            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+            for item in bootstrap_items:
+                if not item.get("available"):
+                    lines.append(
+                        f"| {item.get('outcome')} | {item.get('predictor')} | — | — | — | — | — | — | — |"
+                    )
+                    continue
+                lines.append(
+                    f"| {item.get('outcome')} | {item.get('predictor')} | {item.get('term')} | "
+                    f"{_fmt(item.get('beta'), 3)} | {_fmt(item.get('ci_low'), 3)} … {_fmt(item.get('ci_high'), 3)} | "
+                    f"{_fmt_p(item.get('p_value'))} | {_fmt(item.get('se_analytic'), 3)} | "
+                    f"{item.get('n_boot')} ({item.get('n_success')}) | {item.get('seed')} |"
+                )
+            lines.append("")
+            notes = [
+                str(item.get("note")) for item in bootstrap_items if item.get("note")
+            ]
+            lines.append(
+                "적합된 모형에서 데이터를 다시 만들어 β의 표집분포를 흉내 낸 구간이고, p는 β=0으로 고정한 "
+                "귀무 시뮬레이션과 관측 |β|를 비교한 몬테카를로 값입니다(Efron & Tibshirani 1993). "
+                "B가 작으면 p의 해상도가 1/(B+1)로 제한됩니다."
+                + (" " + " ".join(notes) if notes else "")
+            )
+            lines.append("")
+
+        figures_block = bundle.get("figures")
+        if isinstance(figures_block, list) and figures_block:
+            lines.append("### 6.5 그림")
+            lines.append("")
+            for item in figures_block:
+                if not isinstance(item, dict):
+                    continue
+                files = item.get("files") or {}
+                file_text = ", ".join(f"`{Path(str(path)).name}`" for path in files.values()) or "—"
+                lines.append(f"- **{item.get('name')}** — {item.get('caption')} ({file_text})")
+            lines.append("")
+            lines.append(
+                "그림은 표의 값을 그대로 그린 것이며 새로운 추정을 하지 않습니다. 슬로프 그림의 밴드는 "
+                "고정효과(평균적인 사람)이고 가로막대는 각 사람의 구간입니다."
             )
             lines.append("")
     else:

@@ -14,14 +14,14 @@
 <meta property="og:site_name" content="HEARTMETRIC · FEI · HEL Lab">
 <link rel="canonical" href="https://sunbear5020.github.io/heartmetric/">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141413'/%3E%3Cpath d='M6 17h4.2l2.1-5.4 3.1 10.2 2.4-6.1 1.7 2.6H26' fill='none' stroke='%23FAF9F5' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='26' cy='18.3' r='2.2' fill='%23D97757'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css?v=17">
+<link rel="stylesheet" href="styles.css?v=18">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "HEARTMETRIC",
   "alternateName": "Environmental Cardiovascular Response Platform",
-  "softwareVersion": "0.5.0",
+  "softwareVersion": "0.6.0",
   "applicationCategory": "HealthApplication",
   "operatingSystem": "Web browser",
   "url": "https://sunbear5020.github.io/heartmetric/",
@@ -64,7 +64,7 @@
       <a href="#python">Python</a>
       <a href="#license">라이선스</a>
     </nav>
-    <span class="header-pill"><b>MIT</b> · v0.5.0</span>
+    <span class="header-pill"><b>MIT</b> · v0.6.0</span>
   </div>
 </header>
 
@@ -361,7 +361,7 @@
           <span class="card-num">MIX</span>
           <div>
             <h2 class="card-title">혼합효과모형 &amp; 피험자별 민감도</h2>
-            <p class="card-desc">같은 사람의 반복 측정을 독립으로 세지 않도록 <b>랜덤 절편</b> <code>outcome ~ predictor + (1 | subject_id)</code>을 두고 REML로 적합합니다. 고정효과 β·95% CI, ICC, Nakagawa R², 피험자별 기울기를 함께 봅니다.</p>
+            <p class="card-desc">같은 사람의 반복 측정을 독립으로 세지 않도록 <b>랜덤 절편</b> <code>outcome ~ predictor + (1 | subject_id)</code>을 두고 REML로 적합합니다. 연속 노출에는 <b>랜덤 기울기</b> <code>(1 + predictor | subject_id)</code>도 적합해 AIC·BIC·가능도비로 비교하고, 피험자별 기울기는 각자의 95% CI와 함께 그립니다.</p>
           </div>
           <span class="status-pill" id="mixedStatus">대기</span>
         </div>
@@ -376,13 +376,24 @@
           </table>
         </div>
 
+        <h3 class="mixed-sub">피험자별 기울기 포레스트 플롯 — 각자의 95% CI</h3>
+        <div class="forest-wrap" id="mixedForest"><p class="muted">—</p></div>
+        <div class="btn-row compact">
+          <button class="btn secondary small" id="downloadForestSvg" type="button">SVG 내려받기</button>
+          <button class="btn secondary small" id="downloadForestPng" type="button">PNG 내려받기 (2×)</button>
+          <span class="btn-note muted">가로막대 = 그 피험자 t(n−2) 95% CI · 밴드 = 혼합모형 고정효과 β</span>
+        </div>
+
+        <h3 class="mixed-sub">랜덤 절편 vs 랜덤 기울기 — 모형 비교 (AIC · BIC · LRT)</h3>
+        <div id="mixedCompare"><p class="muted">—</p></div>
+
         <h3 class="mixed-sub">피험자별 민감도 — 환경 노출 → 결과</h3>
         <div class="slope-wrap" id="mixedSlopes"><p class="muted">—</p></div>
 
         <p class="table-foot">
-          p는 추정된 분산성분을 조건으로 한 <b>Wald z</b>입니다 — 피험자 수가 적으면 반보수적이라 모수 부트스트랩을 권합니다.
+          p는 추정된 분산성분을 조건으로 한 <b>Wald z</b>입니다 — 피험자 수가 적으면 반보수적이라 Python 엔진의 <code>--bootstrap</code> 모수 부트스트랩을 권합니다.
           ICC가 0에 가까우면 사람 사이 고정 차이가 거의 없다는 뜻이고, 피험자당 1행뿐이면 랜덤 절편을 식별할 수 없어 모형을 적합하지 않습니다.
-          high/low는 기울기 중앙값 기준의 서술적 분할이며 임상 민감군의 정의가 아닙니다.
+          high/low는 기울기 중앙값 기준의 서술적 분할이며 임상 민감군의 정의가 아닙니다. 피험자별 95% CI는 그 사람 자신의 잔차에서 나온 t(n−2) 구간이라, 관측이 적은 사람은 넓게 나옵니다 — 넓다고 측정이 틀린 것은 아닙니다.
         </p>
       </article>
 
@@ -402,8 +413,8 @@
         </div>
         <ul class="export-list">
           <li><b>CSV</b> — QC를 통과한 표준 테이블(subject_id 포함, UTF-8 BOM)</li>
-          <li><b>JSON</b> — <code>schema_version 0.5.0</code> · RRI 집계 · 혼합효과모형 · 피험자별 기울기 · 피험자 내 z · 정렬 보고 · 갭 맵 · BH-FDR q · 비교 · 상관 · 지표 정의</li>
-          <li><b>Markdown</b> — 8장 리포트: 품질 · 요약(＋<b>RRI → HRV</b>) · 비교(q · p_holm) · 상관 · 갭 맵 · <b>혼합효과모형·피험자별 민감도</b> · 조건별 평균 · 지표 정의와 경계</li>
+          <li><b>JSON</b> — <code>schema_version 0.6.0</code> · RRI 집계 · 혼합효과모형(절편+기울기) · 모형 비교(AIC/BIC/LRT) · 피험자별 기울기 95% CI · 피험자 내 z · 정렬 보고 · 갭 맵 · BH-FDR q · 비교 · 상관 · 지표 정의</li>
+          <li><b>Markdown</b> — 8장 리포트: 품질 · 요약(＋<b>RRI → HRV</b>) · 비교(q · p_holm) · 상관 · 갭 맵 · <b>혼합효과모형·피험자별 민감도(95% CI)</b> · <b>랜덤 기울기 모형 비교</b> · 조건별 평균 · 지표 정의와 경계</li>
           <li>Python 엔진은 같은 정의로 <b>.xlsx</b> 다중 시트 보고서(<b>RRISummary</b> 포함)까지 만듭니다.</li>
         </ul>
       </article>
@@ -502,7 +513,7 @@ exporter.to_markdown(bundle, <span class="s">"report.md"</span>)</code></pre>
         </p>
         <p class="cite">
           FEI · HEL Lab, Gyeongsang National University. (2026).<br>
-          HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.5.0) [Software].
+          HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.6.0) [Software].
         </p>
       </div>
       <div>
@@ -534,7 +545,7 @@ exporter.to_markdown(bundle, <span class="s">"report.md"</span>)</code></pre>
       </span>
       <div>
         <p class="footer-name">HEARTMETRIC</p>
-        <p class="muted">Environmental Cardiovascular Response Platform · v0.5.0</p>
+        <p class="muted">Environmental Cardiovascular Response Platform · v0.6.0</p>
       </div>
     </div>
     <div class="footer-meta">
@@ -548,6 +559,6 @@ exporter.to_markdown(bundle, <span class="s">"report.md"</span>)</code></pre>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=17"></script>
+<script src="app.js?v=18"></script>
 </body>
 </html>

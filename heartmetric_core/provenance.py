@@ -62,6 +62,15 @@ REFERENCES: Dict[str, str] = {
     "DOI 10.1111/j.2041-210x.2012.00261.x",
     "bates_lme4": "Bates, D., Mächler, M., Bolker, B. & Walker, S. (2015). Fitting linear mixed-effects models "
     "using lme4. Journal of Statistical Software 67(1):1–48. DOI 10.18637/jss.v067.i01",
+    "pinheiro_bates": "Pinheiro, J. C. & Bates, D. M. (2000). Mixed-Effects Models in S and S-PLUS. "
+    "Springer, New York. DOI 10.1007/b98882 (random-effects covariance structures, REML)",
+    "self_liang": "Self, S. G. & Liang, K.-Y. (1987). Asymptotic properties of maximum likelihood estimators "
+    "and likelihood ratio tests under nonstandard conditions. Journal of the American Statistical "
+    "Association 82(398):605–610. DOI 10.1080/01621459.1987.10478472",
+    "stram_lee": "Stram, D. O. & Lee, J. W. (1994). Variance components testing in the longitudinal mixed "
+    "effects model. Biometrics 50(4):1171–1177. DOI 10.2307/2533455",
+    "efron_tibshirani": "Efron, B. & Tibshirani, R. J. (1993). An Introduction to the Bootstrap. "
+    "Chapman & Hall, New York (percentile interval, parametric bootstrap)",
     "task_force_1996": "Task Force of the European Society of Cardiology and the North American Society of "
     "Pacing and Electrophysiology (1996). Heart rate variability: standards of measurement, physiological "
     "interpretation, and clinical use. Circulation 93(5):1043–1065",
@@ -457,7 +466,7 @@ METHODOLOGY: Dict[str, Dict[str, Any]] = {
         "device": None,
         "formula": "y_ij = x_ij′β + u_i + e_ij, u_i ~ N(0, σ²_subject), e_ij ~ N(0, σ²_resid); 분산성분은 REML로 추정",
         "reference": f"{REFERENCES['laird_ware']} · {REFERENCES['bates_lme4']}",
-        "boundary": "사람마다 하나의 안정된 절편을 가정하는 가장 작은 혼합모형입니다. 조건 효과의 개인차(랜덤 기울기)·조건 간 이월효과·시간 추세는 담지 못합니다. p는 추정된 분산성분을 조건으로 한 Wald z로, 피험자 수가 적으면 반보수적입니다(소표본에서는 모수 부트스트랩 권장). 피험자당 1행뿐이면 랜덤 절편을 식별할 수 없어 모형을 적합하지 않고 사유를 반환합니다.",
+        "boundary": "사람마다 하나의 안정된 절편을 가정하는 가장 작은 혼합모형입니다. 조건 효과의 개인차(랜덤 기울기)·조건 간 이월효과·시간 추세는 이 모형이 담지 못하며, v0.6의 `lmm_random_slope`와 비교해 어느 쪽이 이 자료에 맞는지 봅니다. p는 추정된 분산성분을 조건으로 한 Wald z로, 피험자 수가 적으면 반보수적입니다(모수 부트스트랩 옵션 권장). 피험자당 1행뿐이면 랜덤 절편을 식별할 수 없어 모형을 적합하지 않고 사유를 반환합니다.",
     },
     "icc": {
         "label": "급내상관 ICC",
@@ -491,9 +500,87 @@ METHODOLOGY: Dict[str, Dict[str, Any]] = {
         "unit": "outcome unit per predictor unit",
         "kind": "exploratory",
         "device": None,
-        "formula": "사람 i의 OLS 기울기 b_i = Σ(x−x̄_i)(y−ȳ_i)/Σ(x−x̄_i)², n_i ≥ 3 · r_i = 상관",
+        "formula": "사람 i의 OLS 기울기 b_i = Σ(x−x̄_i)(y−ȳ_i)/Σ(x−x̄_i)², n_i ≥ 3 · r_i = 상관 · "
+        "SE_i = √(SSE_i/(n_i−2)/Sxx_i) · 95% CI = b_i ± t(0.975, n_i−2)·SE_i",
         "reference": REFERENCES["ols"],
-        "boundary": "한 사람 안의 기울기이며 사람 사이 차이를 제거한 탐색 지표입니다. 노출을 늘리면 그 사람의 결과가 얼마나 변하는지를 인과적으로 말하지 않습니다. high/low는 중앙값 기준의 서술적 분할이며 민감군의 임상 정의가 아닙니다.",
+        "boundary": "한 사람 안의 기울기이며 사람 사이 차이를 제거한 탐색 지표입니다. 노출을 늘리면 그 사람의 "
+        "결과가 얼마나 변하는지를 인과적으로 말하지 않습니다. high/low는 중앙값 기준의 서술적 분할이며 "
+        "민감군의 임상 정의가 아닙니다. 각 사람의 구간은 그 사람 잔차에서 나온 것이라 관측이 적은 사람은 "
+        "매우 넓고, 구간이 0을 포함한다는 것은 '이 사람의 기울기가 0이다'가 아니라 이 자료로는 0과 "
+        "구분되지 않는다는 뜻입니다.",
+    },
+    "subject_slope_ci": {
+        "label": "피험자별 기울기 95% 신뢰구간",
+        "unit": "outcome unit per predictor unit",
+        "kind": "derived",
+        "device": None,
+        "formula": "b_i ± t(1−α/2, n_i−2) · SE(b_i), SE(b_i) = √(SSE_i/(n_i−2) / Sxx_i), α = 0.05",
+        "reference": f"{REFERENCES['ols']} · Student (1908)",
+        "boundary": "사람 한 명의 기울기에 대한 구간입니다. 여러 사람의 구간을 나란히 그린 포레스트 플롯에서 "
+        "겹침은 '차이가 없다'는 검정이 아니며, 사람 사이 기울기 차이의 검정은 랜덤 기울기 모형(LRT)이 "
+        "담당합니다. 잔차 정규성·등분산 가정 위에 서 있고, n_i−2가 작으면 t 구간이 넓게 나옵니다.",
+    },
+    "lmm_random_slope": {
+        "label": "랜덤 기울기 선형혼합효과모형",
+        "unit": "β, SE, z, p · 분산성분 2×2",
+        "kind": "derived",
+        "device": None,
+        "formula": "y_ij = x_ij′β + u_0i + u_1i·x_ij + e_ij, (u_0i, u_1i)′ ~ N(0, D), e_ij ~ N(0, σ²_resid); "
+        "D는 3모수(절편 분산·기울기 분산·공분산) 비구조 행렬, REML로 추정(Cholesky 재모수화 + Nelder–Mead)",
+        "reference": f"{REFERENCES['laird_ware']} · {REFERENCES['pinheiro_bates']} · {REFERENCES['bates_lme4']}",
+        "boundary": "피험자마다 노출 기울기가 다르다고 가정하는 모형입니다. 기울기 분산은 피험자 수와 피험자 "
+        "안 노출 변화 범위가 작으면 식별되지 않아 추정이 경계(기울기 분산 0, |상관| 1)에 붙는데, 그때는 "
+        "특이점으로 보고하고 랜덤 절편 모형으로 돌아갑니다. 연속 예측변수에만 적합하며(조건 같은 범주형은 "
+        "랜덤 기울기 대상이 아님), 모형 적합이 '사람마다 효과가 다르다'는 인과적 증거는 아닙니다.",
+    },
+    "lmm_lrt_aic_bic": {
+        "label": "모형 비교 — LRT · AIC · BIC",
+        "unit": "2Δℓ, p · AIC/BIC 차이",
+        "kind": "derived",
+        "device": None,
+        "formula": "2Δℓ = 2(ℓ_RS − ℓ_RI) (REML 우도); p = ½χ²₁ + ½χ²₂ 혼합분포 상측확률(경계 검정), χ²₂ 기준 p 병기 · "
+        "AIC = −2ℓ + 2k, BIC = −2ℓ + k·ln(n−p), k = 2(랜덤 절편)/4(랜덤 기울기) 분산·공분산 모수 수",
+        "reference": f"{REFERENCES['self_liang']} · {REFERENCES['stram_lee']} · {REFERENCES['pinheiro_bates']}",
+        "boundary": "귀무가설(H0: 기울기 분산 0)이 모수 공간의 경계에 있어 가능도비 검정통계량이 χ²로 바로 "
+        "따르지 않으므로 ½χ²₁+½χ²₂ 혼합분포를 썼습니다. 이 보정도 근사이며, 피험자 수가 적으면 p가 실제보다 "
+        "작게 나오기 쉽습니다. AIC/BIC는 고정효과가 같은 두 모형의 REML 우도로 계산했으므로 고정효과가 다른 "
+        "모형끼리 비교하지 마세요. 정보기준 차이는 2~4 정도면 근소하며, 유의성 하나로 모형을 고르지 않습니다.",
+    },
+    "parametric_bootstrap_ci": {
+        "label": "모수 부트스트랩 신뢰구간 · p",
+        "unit": "β 단위 · p",
+        "kind": "derived",
+        "device": None,
+        "formula": "적합모형에서 y* = Xβ̂ + Zu + e (u ~ N(0, D̂), e ~ N(0, σ̂²_resid))를 B회 생성·재적합한 β*의 "
+        "백분위 구간(2.5·97.5%) · p는 β_term = 0으로 고정한 귀무 시뮬레이션에서 |β*| ≥ |β̂| 비율(+1 보정) · seed 5020 고정",
+        "reference": f"{REFERENCES['efron_tibshirani']} · {REFERENCES['laird_ware']}",
+        "boundary": "적합된 모형이 참이라는 가정 아래에서만 유효합니다. 모형이 틀렸다면(비선형 관계·이월효과·"
+        "누락 공변량) 구간도 틀리므로 Wald z를 대체하지 않고 함께 읽어야 합니다. B가 작으면 p의 해상도가 "
+        "1/(B+1)로 제한되고, 수렴하지 않은 재적합은 비율로 따로 보고합니다(숨기지 않음).",
+    },
+    "forest_plot_figure": {
+        "label": "포레스트 플롯 (출판용 그림)",
+        "unit": "SVG · PNG 600 dpi",
+        "kind": "derived",
+        "device": None,
+        "formula": "피험자별 기울기 점 + t(n−2) 95% CI 가로막대, 0 기준선, 혼합모형 고정효과 β와 그 95% CI 밴드 · "
+        "matplotlib Agg, svg.fonttype=none, svg.hashsalt=heartmetric(같은 번들이면 같은 SVG)",
+        "reference": REFERENCES["efron_tibshirani"],
+        "boundary": "그림은 표의 값을 그대로 그린 것이며 새로운 추정을 하지 않습니다. 가로막대가 긴 피험자는 "
+        "측정이 틀린 것이 아니라 그 사람의 선이 그만큼 덜 알려져 있다는 뜻입니다. 밴드는 평균적인 사람의 "
+        "고정효과이고 개인 기울기의 예측구간이 아닙니다.",
+    },
+    "condition_trajectory_figure": {
+        "label": "조건별·피험자별 궤적 그림 (출판용)",
+        "unit": "SVG · PNG 600 dpi",
+        "kind": "derived",
+        "device": None,
+        "formula": "지표별 패널: 얇은 선 = 피험자별 시계열(관측 시작 기준 경과일), 굵은 선 = 조건별 일 평균(프로토콜 "
+        "공백은 선을 끊음) · matplotlib Agg, SVG 텍스트 유지",
+        "reference": None,
+        "boundary": "결측일은 보간하지 않고 비워 둡니다. 조건 평균은 그날 그 조건을 측정한 사람들의 평균이라 "
+        "날마다 구성원이 다를 수 있고, 그래서 일별 평균의 변동을 개인 변화로 읽으면 안 됩니다. 그림은 "
+        "탐색용이며 조건 효과의 검정은 대응비교·혼합모형 쪽에 있습니다.",
     },
     "timeline_gap_map": {
         "label": "스트림 타임라인 갭 맵",

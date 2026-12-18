@@ -1,4 +1,4 @@
-# HEARTMETRIC Core (v0.5.0)
+# HEARTMETRIC Core (v0.6.0)
 
 **Environmental Cardiovascular Response Platform**
 Blood Pressure · Heart Rate · HRV · Environmental Exposure
@@ -15,6 +15,30 @@ Blood Pressure · Heart Rate · HRV · Environmental Exposure
 ```
 pip install -e .
 python -m heartmetric_core --demo -o report.xlsx
+```
+
+## v0.6.0에서 달라진 것
+
+| 영역 | v0.5.0 | v0.6.0 |
+| --- | --- | --- |
+| 혼합모형 | 랜덤 절편 `(1 \| subject_id)` | **랜덤 기울기** `(1 + predictor \| subject_id)` — 2×2 비구조 공분산(절편 분산·기울기 분산·공분산)을 **REML**로 추정(Cholesky 재모수화 + Nelder–Mead, Woodbury 블록 역행렬). 피험자·관측 부족, 수렴 실패, 특이점(기울기 분산 0 · \|r\|≈1)은 `available: false, reason` 또는 `singular`로 정직하게 보고하고 랜덤 절편 모형으로 폴백 |
+| 모형 비교 | 없음 | **`compare_random_slope`** — AIC · BIC · **REML 가능도비(2Δℓ)**와 경계 검정 p(½χ²₁+½χ²₂), χ²₂ 기준 p 병기, 선호 모형 판정(특이점이면 절편 모형 유지) |
+| 개인 기울기 | 점 추정만 | 각 피험자 기울기에 **표준오차 · t 통계량 · p · t(n−2) 95% CI** — 포레스트 플롯의 오차막대 |
+| 소표본 p | Wald z만 | **모수 부트스트랩 옵션** — 적합모형 시뮬레이션의 백분위 95% CI, β=0 귀무 시뮬레이션의 몬테카를로 p, **seed 5020 고정**, 수렴 실패 수 보고 |
+| 그림 | 없음 | **`figures` 모듈(선택 의존성)** — ① 피험자별 기울기 **포레스트 플롯**(95% CI 오차막대 + 혼합모형 β 밴드) ② **조건별·피험자별 궤적**. **SVG + PNG 600 dpi**, 한글 폰트 자동 탐색, `svg.fonttype=none`·`svg.hashsalt`로 재현성 |
+| 내보내기 | schema `0.5.0`, 14시트 | **schema `0.6.0`**, **`RandomSlope`**·**`Bootstrap`** 시트, `SubjectSlopes`에 SE·CI·p, Markdown `6.3`·`6.4`·`6.5(그림)` 절, 긴 목록 셀 평탄화(openpyxl 오류 방지) |
+| CLI | `--paired` 등 | **`--plots-dir` · `--plot-format svg,png` · `--plot-dpi 600` · `--figures-strict` · `--bootstrap B` · `--bootstrap-model`** |
+| 워크벤치 | 혼합모형 패널 | **포레스트 플롯(SVG·PNG 내려받기)** + **랜덤 절편 vs 랜덤 기울기 비교 표(AIC·BIC·LRT)**, JS 수치가 Python 코어와 일치 |
+| 검증 | 171 | **pytest + `tests/web_smoke.py`** — statsmodels `MixedLM(re_formula="~x")`와 β·분산성분·REML 우도 대조 |
+
+### 랜덤 기울기 모형이 답하는 것과 답하지 않는 것
+
+```
+랜덤 절편  y_ij = x_ij'β + u_0i + e_ij          u_0i ~ N(0, σ²_0)
+랜덤 기울기 y_ij = x_ij'β + u_0i + u_1i·x_ij + e_ij   (u_0i, u_1i) ~ N(0, D), D 2×2 비구조
+검정   2Δℓ(REML) — H0에서 기울기 분산이 모수 공간 경계 → ½χ²₁ + ½χ²₂ (Self & Liang 1987; Stram & Lee 1994)
+정보기준 AIC = −2ℓ + 2k, BIC = −2ℓ + k·ln(n−p), k = 2(절편) / 4(기울기)  ※ 고정효과가 같은 모형끼리만 비교
+한계   피험자 6명 규모에서는 3모수 공분산이 경계에 붙기 쉽다 → '특이점'으로 보고하고 절편 모형 유지
 ```
 
 ## v0.5.0에서 달라진 것
@@ -190,6 +214,26 @@ python -m heartmetric_core \
 RRI 파일은 로더가 자동으로 감지합니다(`rri`, `rr`, `rr_ms`, `rr_interval`, `ibi`,
 `nn`, `beat_interval`, `rr_sec` …). 감지·집계 결과는 `result.rri`에 남습니다.
 
+### CLI — 랜덤 기울기 비교 · 부트스트랩 · 출판용 그림 (v0.6)
+
+```bash
+# 랜덤 기울기 모형 비교(AIC·BIC·LRT)는 반복측정 데이터에서 자동으로 함께 계산됩니다.
+python -m heartmetric_core -i examples/demo_cohort_6x6.csv --paired -o cohort.xlsx
+
+# 소표본 대안: 고정효과 β의 모수 부트스트랩(seed 5020 고정, B=500)
+python -m heartmetric_core -i examples/demo_cohort_6x6.csv --paired --bootstrap 500 -o cohort_boot.xlsx
+
+# 출판용 그림: 포레스트 플롯(SVG+PNG 600 dpi) + 조건/피험자 궤적
+pip install 'heartmetric[figures]'
+python -m heartmetric_core -i examples/demo_cohort_6x6.csv --paired \
+  --plots-dir figures --plot-format svg,png --plot-dpi 600 -o cohort.md
+```
+
+`--plots-dir`는 `heartmetric_slope_forest.svg|png`와
+`heartmetric_condition_trajectory.svg|png`를 만들고, 생성 경로를 JSON 번들의
+`figures` 목록과 Markdown `6.5 그림` 절에 남깁니다. matplotlib이 없으면 그림만
+건너뛰고 나머지 분석은 그대로 진행합니다(`--figures-strict`면 실패).
+
 ```python
 from heartmetric_core import loader
 
@@ -354,6 +398,19 @@ gap_map["summary"]["per_stream"]["oura_night.json"]["longest_gap_days"]
 - 기본 쌍: PM2.5×SBP/DBP/MAP/RMSSD/SDNN, 녹지×SBP/RMSSD, 기온×HR/SBP, 습도×HR, `env_load`×SBP/RMSSD
 - 경고: 상관은 인과가 아니며, 자기상관이 있는 시계열은 실효 표본이 줄어 p가 실제보다 작아집니다.
 
+### 랜덤 기울기 모형 · 모형 비교 · 부트스트랩 (v0.6)
+- **`fit_random_slope`** — `outcome ~ predictor + (1 + predictor | subject_id)`. 2×2 비구조
+  공분산(절편 분산 `D00`, 공분산 `D01`, 기울기 분산 `D11`)을 REML로 추정합니다. 프로파일 REML
+  기준은 3모수이고, Cholesky 재모수화(로그 대각 + 자유 비대각)로 양정치성을 유지한 채
+  Nelder–Mead(다중 시작 + 미세 재탐색)로 최소화합니다. 목적함수 한 번은 피험자별 Woodbury
+  역행렬(2×2)로 계산합니다.
+- **`compare_random_slope`** — 같은 행에 두 모형을 적합해 **AIC·BIC·2Δℓ**과 경계 보정 p를 냅니다.
+  선호 모형은 `2Δℓ > 0`, AIC 개선, 특이점 아님을 모두 만족할 때만 `random_slope`입니다.
+- **`subject_slopes`** — 각 사람의 기울기에 `slope_se`, `slope_t`, `slope_p`,
+  `slope_ci_low/high`(t(n−2))가 붙습니다. 사람 수준 구간이므로 사람 사이 차이의 검정이 아닙니다.
+- **`parametric_bootstrap`** — 적합모형에서 `B`회 재표본(모수 시뮬레이션)해 β의 백분위 95 % CI를,
+  β=0 귀무 시뮬레이션에서 몬테카를로 p를 계산합니다. `seed=5020` 고정, 수렴 실패 수 보고.
+
 ### 혼합효과모형 (v0.4)
 - 같은 사람의 반복 측정을 독립으로 세면 표준오차가 작아져 유의성이 부풀려집니다(pseudoreplication). `mixed.fit_model(frame, "sbp", "condition")`은 사람마다 하나의 랜덤 절편을 두고 분산성분을 **REML**로 추정합니다.
 - 같은 계열의 모형을 한 번에: `mixed.mixed_effects(frame)` — SBP·DBP·RMSSD·SDNN의 조건 모형 + `env_load`·`pm25`·`temp_c`·`green_index` 노출 모형. 적합할 수 없는 모형은 사유와 함께 `skipped`에 남습니다.
@@ -395,7 +452,7 @@ t 분포와 정규화 불완전 베타 함수는 직접 구현했고, SciPy가 �
   환경 상관 / 스트림 타임라인 갭 맵 / **혼합효과모형·피험자별 민감도** / 조건별 평균 /
   지표 정의와 경계. 표와 근거 구분(measured·derived·exploratory)을 그대로 담습니다.
 - **CSV** — 표준 테이블(UTF-8 BOM, Excel에서 한글 바로 열림) 또는 시트별 폴더
-- **JSON** — `schema_version: "0.5.0"` 번들 · `rri` 블록: 파라미터, 표본 수, 경고, 정렬 보고,
+- **JSON** — `schema_version: "0.6.0"` 번들 · `rri` 블록: 파라미터, 표본 수, 경고, 정렬 보고,
   `timeline_gap_map`, 다중 비교(BH q · Holm p · 가족 크기), **`mixed_effects`(모형·β·ICC·R²)**,
   **`subject_slopes`**, **`within_subject`**, 행별 `*_wsz`, 통계 결과, 지표 정의 전체.
   재현에 필요한 것이 모두 들어 있습니다.
@@ -417,7 +474,7 @@ t 분포와 정규화 불완전 베타 함수는 직접 구현했고, SciPy가 �
 - **환경 산점도**: PM2.5·녹지·기온·습도·환경부하 × SBP/DBP/HR/RMSSD/SDNN, 회귀선과
   r · ρ · 기울기 p 표시
 - **지표 정의 패널**: 실측 / 파생 / 탐색 구분과 수식·경계
-- **내보내기**: 정리된 CSV · JSON 번들(schema 0.5.0) · Markdown 리포트(8장)
+- **내보내기**: 정리된 CSV · JSON 번들(schema 0.6.0) · Markdown 리포트(8장) · 출판용 SVG/PNG 그림(`--plots-dir`)
 - 100% 브라우저 로컬 실행. 파일은 페이지를 떠나지 않습니다.
 - 엔진과 같은 정의를 JavaScript로 옮겨 두어 같은 파일·같은 허용 오차에서 같은 수치가 나옵니다.
 
@@ -457,7 +514,7 @@ MIT License · Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National University
 
 ```
 FEI · HEL Lab, Gyeongsang National University. (2026).
-HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.5.0) [Software].
+HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.6.0) [Software].
 https://github.com/sunbear5020/heartmetric
 ```
 

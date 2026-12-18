@@ -1168,3 +1168,28 @@ a { color: inherit; }
   text-transform: uppercase;
   font-size: 11px;
 }
+
+/* v0.6 — forest plot, model comparison, and the download row */
+.forest-wrap {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: rgba(250, 249, 245, 0.8);
+  overflow-x: auto;
+}
+.forest-wrap svg { display: block; width: 100%; height: auto; max-width: 860px; }
+.btn-row.compact { margin: 10px 0 4px; align-items: center; }
+.btn-note { font-size: 11px; line-height: 1.4; }
+.compare-table td { font-variant-numeric: tabular-nums; }
+.compare-table tr.row-preferred td { background: rgba(176, 106, 59, 0.06); }
+.badge-ok,
+.badge-warn {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  border: 1px solid transparent;
+}
+.badge-ok { color: #4b5a49; border-color: rgba(92, 107, 90, 0.45); background: rgba(92, 107, 90, 0.12); }
+.badge-warn { color: #8a4b22; border-color: rgba(176, 106, 59, 0.45); background: rgba(176, 106, 59, 0.12); }

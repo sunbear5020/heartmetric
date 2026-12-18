@@ -5,7 +5,27 @@ pressure, wearable heart rate / HRV, and environmental exposure — onto one
 standard table so that the same analysis can be reproduced from a notebook, an
 API call or the in-browser workbench.
 
-v0.5.0 moves the workbench from a ring to the watches a study team actually
+v0.6.0 asks the next question a repeated-measures study has to answer: does the
+exposure effect itself differ between people, and how well is one person's line
+known?
+
+* ``mixed.fit_random_slope`` — random-slope model
+  ``outcome ~ predictor + (1 + predictor | subject_id)`` with an unstructured
+  2×2 random-effect covariance by REML (Cholesky re-parametrization, Nelder–Mead
+  over three covariance parameters, Woodbury per-subject inverse), reporting a
+  singular/boundary fit instead of hiding it;
+* ``mixed.compare_random_slope`` — random intercept vs random slope on the same
+  rows: AIC, BIC and a REML likelihood-ratio test (2Δℓ) with the boundary
+  mixture ½χ²₁ + ½χ²₂;
+* ``mixed.subject_slopes`` — each person's slope now carries its standard error,
+  t statistic, p-value and a t(n−2) 95 % confidence interval;
+* ``mixed.parametric_bootstrap`` — the small-sample alternative to the Wald z:
+  refit on data simulated from the fitted (and the null) model, seed 5020;
+* ``figures`` — publication figures (optional matplotlib): the per-subject
+  forest plot with 95 % CI bars and the mixed-model β band, and the
+  condition/subject trajectory panels, each as SVG and 600 dpi PNG.
+
+v0.5.0 moved the workbench from a ring to the watches a study team actually
 wears, and from a reported HRV number to the raw intervals behind it:
 
 * ``rri`` — R-R interval files (Apple Watch beat-to-beat export, Samsung Health /
@@ -81,7 +101,7 @@ License: MIT · Copyright (c) 2026 FEI · HEL Lab, Gyeongsang National Universit
 
 from __future__ import annotations
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from . import (  # noqa: E402
     align,
@@ -141,9 +161,12 @@ from .pipeline import (  # noqa: E402
 )
 from .mixed import (  # noqa: E402
     add_within_subject_z,
+    compare_random_slope,
     fit_model,
     fit_random_intercept,
+    fit_random_slope,
     mixed_effects,
+    parametric_bootstrap,
     subject_slopes,
     summarize_mixed,
     within_subject_z,
@@ -246,6 +269,9 @@ __all__ = [
     "correlation_profile",
     "correlation_table",
     "fit_random_intercept",
+    "fit_random_slope",
+    "compare_random_slope",
+    "parametric_bootstrap",
     "fit_model",
     "mixed_effects",
     "within_subject_z",

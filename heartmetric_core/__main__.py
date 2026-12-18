@@ -91,6 +91,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--night-start", type=int, default=22)
     parser.add_argument("--night-end", type=int, default=6)
+    parser.add_argument(
+        "--bootstrap",
+        type=int,
+        default=0,
+        metavar="B",
+        help="parametric bootstrap for the primary fixed effect (0 = off; 500 is a reasonable B)",
+    )
+    parser.add_argument(
+        "--bootstrap-model",
+        choices=["random_intercept", "random_slope"],
+        default="random_intercept",
+        help="model refitted in each bootstrap replicate (default: random_intercept)",
+    )
+    parser.add_argument(
+        "--plots-dir",
+        default=None,
+        metavar="DIR",
+        help="write publication figures (per-subject forest, condition trajectories) into DIR",
+    )
+    parser.add_argument(
+        "--plot-format",
+        default="svg,png",
+        help="comma-separated figure formats (svg, png; default: svg,png)",
+    )
+    parser.add_argument(
+        "--plot-dpi",
+        type=int,
+        default=600,
+        help="PNG resolution for figures (default: 600)",
+    )
+    parser.add_argument(
+        "--figures-strict",
+        action="store_true",
+        help="fail instead of skipping a figure whose input is missing",
+    )
     return parser
 
 
@@ -180,7 +215,25 @@ def _print_bundle(bundle: dict) -> None:
             print(
                 f"  slopes {block['outcome']} ~ {block['predictor']}: "
                 f"n={summary.get('n_subjects')} subjects · median={summary.get('median_slope')} "
-                f"(range {summary.get('min_slope')} … {summary.get('max_slope')})"
+                f"(range {summary.get('min_slope')} … {summary.get('max_slope')}) · "
+                f"95% CI excludes 0 in {summary.get('n_ci_excludes_zero')}"
+            )
+        for item in mixed_block.get("random_slope") or []:
+            lrt = item.get("lrt") or {}
+            aic = item.get("aic") or {}
+            print(
+                f"  (1+predictor|subject) {item['outcome']} ~ {item['predictor']}: "
+                f"2Δℓ={lrt.get('statistic'):.3f} p={lrt.get('p_value'):.4f} (χ²₂ {lrt.get('p_value_naive_df2'):.4f}) "
+                f"ΔAIC={aic.get('delta'):.2f} → {item.get('preferred')}"
+            )
+        for item in bundle.get("bootstrap") or []:
+            if not item.get("available"):
+                print(f"  bootstrap: not available — {item.get('reason')}")
+                continue
+            print(
+                f"  bootstrap {item['term']}: β={item['beta']:.3f} "
+                f"[{item['ci_low']:.3f}, {item['ci_high']:.3f}] p={item['p_value']:.4f} "
+                f"(B={item['n_boot']}, seed {item['seed']})"
             )
     elif mixed_block.get("reason"):
         print(f"mixed model: not applicable — {mixed_block['reason']}")
@@ -197,7 +250,15 @@ def _print_bundle(bundle: dict) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     night = (args.night_start, args.night_end)
-    common = dict(group_a=args.group_a, group_b=args.group_b, paired=args.paired, paired_by=args.paired_by, night=night)
+    common = dict(
+        group_a=args.group_a,
+        group_b=args.group_b,
+        paired=args.paired,
+        paired_by=args.paired_by,
+        night=night,
+        bootstrap=max(0, int(args.bootstrap or 0)),
+        bootstrap_model=args.bootstrap_model,
+    )
 
     if args.demo:
         bundle = pipeline.demo_bundle(**common)
@@ -237,11 +298,50 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[load] {warning}", file=sys.stderr)
             bundle = pipeline.analyze_loaded(loaded, **common)
 
+    if args.plots_dir:
+        figures_list = _write_figures(bundle, args)
+        bundle["figures"] = figures_list
+        for item in figures_list:
+            print(f"figure {item['name']}: " + ", ".join(str(path) for path in item["files"].values()))
+
     _print_bundle(bundle)
 
     written = exporter.save(bundle, args.out)
     print(f"written: {Path(written).resolve()}")
     return 0
+
+
+def _write_figures(bundle: dict, args) -> list[dict]:
+    """Render the publication figures and return their manifest entries."""
+    from . import figures as figures_module
+
+    formats = tuple(
+        part.strip().lower().lstrip(".")
+        for part in str(args.plot_format or "svg,png").split(",")
+        if part.strip()
+    ) or figures_module.FIGURE_FORMATS
+    if not figures_module.figure_backend_available():
+        print(
+            "[figures] matplotlib is not installed — pip install 'heartmetric[figures]'",
+            file=sys.stderr,
+        )
+        return []
+    artifacts = figures_module.export_figures(
+        bundle,
+        args.plots_dir,
+        formats=formats,
+        dpi=int(args.plot_dpi),
+        strict=bool(args.figures_strict),
+    )
+    manifest = []
+    for artifact in artifacts:
+        entry = artifact.to_manifest()
+        print(
+            f"  {artifact.name}: dpi {artifact.meta.get('dpi')} · "
+            f"svg {len(artifact.svg)} B · png {len(artifact.png)} B"
+        )
+        manifest.append(entry)
+    return manifest
 
 
 if __name__ == "__main__":

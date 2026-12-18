@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heartmetric"
-version = "0.5.0"
+version = "0.6.0"
 description = "HEARTMETRIC — Environmental Cardiovascular Response Platform: clean-room R-R interval / HRV, cuff blood pressure and environmental exposure analysis (Excel xlsx/xls, CSV, JSON) for watch-centred studies."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -48,6 +48,8 @@ dependencies = [
 [project.optional-dependencies]
 # .xls (Excel 97–2003) needs xlrd; .xlsx/.xlsm use openpyxl from the core dependencies.
 xls = ["xlrd>=2.0"]
+# Publication figures (forest plot, condition trajectories): SVG + 600 dpi PNG.
+figures = ["matplotlib>=3.7"]
 api = ["fastapi>=0.110", "uvicorn>=0.27", "python-multipart>=0.0.9"]
 dev = ["pytest>=8.0", "httpx>=0.27", "xlrd>=2.0", "xlwt>=1.3"]
 

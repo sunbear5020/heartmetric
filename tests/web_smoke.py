@@ -204,6 +204,44 @@ CHECK = r"""
   const cz = H.addWithinSubjectZ(compat, ['sbp']);
   out.mixedRowZ = { mean: cz.reduce((sum, row) => sum + row.sbp_wsz, 0) / cz.length };
 
+  // ---- v0.6: subject slope 95% CI, random-slope comparison, forest plot
+  const slopeCi = H.subjectSlopes(compat, 'sbp', 'env_load');
+  out.slopeCi = {
+    summary: slopeCi.summary,
+    rows: slopeCi.subjects.map((row) => [row.subject_id, row.slope, row.slope_se,
+      row.slope_ci_low, row.slope_ci_high, row.slope_p, row.df]),
+  };
+  const rs = H.compareRandomSlope(compat, 'sbp', 'env_load');
+  out.randomSlope = {
+    available: rs.available,
+    riBeta: rs.random_intercept.terms[1].beta,
+    rsBeta: rs.random_slope.terms[1].beta,
+    rsSe: rs.random_slope.terms[1].se,
+    lrt: rs.lrt,
+    aic: rs.aic,
+    bic: rs.bic,
+    covariance: rs.covariance,
+    preferred: rs.preferred,
+  };
+  const rsFactor = H.compareRandomSlope(compat, 'sbp', 'condition');
+  out.randomSlopeRefused = { available: rsFactor.available, reason: rsFactor.reason };
+  const forestData = H.forestPlotData(slopeCi, {
+    beta: rs.random_intercept.terms[1].beta,
+    ciLow: rs.random_intercept.terms[1].ciLow,
+    ciHigh: rs.random_intercept.terms[1].ciHigh,
+  });
+  const forestSvg = H.forestPlotSvg(forestData);
+  out.forest = {
+    items: forestData.items.length,
+    xMin: forestData.xMin,
+    xMax: forestData.xMax,
+    bytes: forestSvg.length,
+    isSvg: forestSvg.startsWith('<svg'),
+    textCount: (forestSvg.match(/<text/g) || []).length,
+    hasCircle: forestSvg.includes('<circle'),
+    hasErrorBar: forestSvg.includes('stroke="#5c6b5a"'),
+  };
+
   const refused = H.fitMixedModel(
     [{ subject_id: 'A', condition: 'urban', sbp: 130 }, { subject_id: 'B', condition: 'forest', sbp: 125 }],
     'sbp', 'condition');
@@ -228,9 +266,28 @@ CHECK = r"""
     rowZ: Object.prototype.hasOwnProperty.call(cohortBundle.series[0], 'sbp_wsz'),
     status: document.getElementById('mixedStatus').textContent,
   };
+  out.uiForest = {
+    svg: document.getElementById('mixedForest').innerHTML.includes('<svg'),
+    compare: document.getElementById('mixedCompare').innerHTML.includes('AIC'),
+    compareRows: (document.getElementById('mixedCompare').innerHTML.match(/<tr/g) || []).length,
+  };
+  const cohortCmp = H.mixedEffects(H.state.rows);
+  out.cohortRandomSlope = {
+    count: (cohortCmp.random_slope || []).length,
+    preferred: cohortCmp.n_slope_preferred,
+    skipped: (cohortCmp.random_slope_skipped || []).length,
+  };
+  const cohortBundleV06 = H.buildBundle();
+  out.bundleV06 = {
+    schema: cohortBundleV06.meta.schema_version,
+    randomSlope: (cohortBundleV06.mixed_effects.random_slope || []).length,
+    slopeCi: cohortBundleV06.subject_slopes[0].subjects[0].slope_ci_low !== undefined,
+    metaSlope: cohortBundleV06.meta.mixed_effects.random_slope,
+  };
   const cohortMd = H.markdownReport();
   out.mixedMarkdown = ['## 6. 혼합효과모형 & 피험자별 민감도', '### 6.1 피험자별 민감도 기울기',
-    '### 6.2 피험자 내 Z-score', '## 7. 조건별 평균', '## 8. 지표 정의와 경계'].every((s) => cohortMd.includes(s));
+    '### 6.2 피험자 내 Z-score', '### 6.3 랜덤 기울기 모형 비교', '## 7. 조건별 평균',
+    '## 8. 지표 정의와 경계'].every((s) => cohortMd.includes(s));
 
   // ---- v0.5: RRI engine, Excel input, and parity with the Python engine
   const bytes = new Uint8Array(__XLSX_BYTES__);
@@ -320,6 +377,27 @@ EXPECTED_MIXED = {
     "within_abs_z": 0.5168025944173209,
 }
 
+#: v0.6 — per-subject slope intervals and the random-slope comparison for
+#: COMPAT_ROWS, produced by heartmetric_core.mixed (subject_slopes /
+#: compare_random_slope) and checked against statsmodels in tests/test_v06.py.
+EXPECTED_SLOPE_CI = {
+    "C": (7.428571428571433, 6.91198308766, -11.762170182271543, 26.61931303941441, 4, 0.343),
+    "A": (-0.5714285714285774, 6.91198308766, -19.762170182271518, 18.619313039414372, 4, 0.938),
+    "B": (-6.571428571428575, 6.91198308766, -25.76217018227148, 12.619313039414312, 4, 0.396),
+    "D": (-16.571428571428573, 6.91198308766, -35.76217018227149, 2.6193130394143473, 4, 0.075),
+}
+EXPECTED_RANDOM_SLOPE = {
+    "ri_beta": -4.071428571428388,
+    "rs_beta": -4.071428571428955,
+    "rs_se": 5.057989252812404,
+    "lrt": 0.8982236224411082,
+    "lrt_p": 0.4907266037830154,
+    "lrt_p_naive": 0.6381947373718082,
+    "aic_delta": 3.101776377558892,
+    "var_slope": 54.557303207986635,
+    "corr": -0.6575617610139854,
+}
+
 EXPECTED_BH = [0.012, 0.048, 0.1008, 0.1008, 0.1008, 0.12, 0.12686, 0.24218, 0.24218,
                0.24218, 0.24218, 0.251]
 EXPECTED_HOLM = [0.012, 0.088, 0.39, 0.39, 0.39, 0.42, 0.444, 1.0, 1.0, 1.0, 1.0, 1.0]
@@ -333,7 +411,7 @@ def verify(result: dict, python_values: list | None = None) -> list[str]:
         if not condition:
             failures.append(f"{label}{(': ' + detail) if detail else ''}")
 
-    check("version 0.5.0", result.get("version") == "0.5.0" and result.get("schema") == "0.5.0",
+    check("version 0.5.0", result.get("version") == "0.6.0" and result.get("schema") == "0.6.0",
           str(result.get("version")))
     check("demo rows", result["demo"]["rows"] > 0)
     check("welch row", result["unpaired"]["n"] == 1)
@@ -342,7 +420,7 @@ def verify(result: dict, python_values: list | None = None) -> list[str]:
     check("alignment matched", result["alignment"]["matched"] > 0)
     check("three csv joined", result["threeCsv"]["sbp"] == 126 and result["threeCsv"]["rmssd"] == 44)
     check("zero tolerance unmatched", result["zeroTolerance"]["matched"] == 0)
-    check("bundle schema", result["bundle"]["schema"] == "0.5.0", str(result["bundle"]["schema"]))
+    check("bundle schema", result["bundle"]["schema"] == "0.6.0", str(result["bundle"]["schema"]))
     check("markdown sections", result["markdown"]["sections"] is True)
     check("markdown q column", result["markdown"]["q"] is True)
 
@@ -416,10 +494,56 @@ def verify(result: dict, python_values: list | None = None) -> list[str]:
 
     ui_mixed = result["uiMixedCohort"]
     check("UI cohort mixed", ui_mixed["available"] and ui_mixed["models"] == 10 and ui_mixed["primary"] == "sbp ~ condition", str(ui_mixed))
-    check("UI cohort bundle", ui_mixed["schema"] == "0.5.0" and ui_mixed["bundleMixed"] and ui_mixed["bundleModels"] == 10, str(ui_mixed))
+    check("UI cohort bundle", ui_mixed["schema"] == "0.6.0" and ui_mixed["bundleMixed"] and ui_mixed["bundleModels"] == 10, str(ui_mixed))
     check("UI cohort slopes/within/row z", ui_mixed["slopes"] == 2 and ui_mixed["within"] and ui_mixed["rowZ"], str(ui_mixed))
     check("UI mixed panel status", "명" in str(ui_mixed["status"]), str(ui_mixed.get("status")))
     check("mixed markdown chapter", result["mixedMarkdown"] is True)
+
+    # ---- v0.6: slope CI, random-slope comparison, forest plot
+    slope_rows = {row[0]: row for row in result["slopeCi"]["rows"]}
+    for subject_id, (slope, se, low, high, df, p) in EXPECTED_SLOPE_CI.items():
+        row = slope_rows.get(subject_id)
+        check(f"slope ci row {subject_id}", row is not None, str(list(slope_rows)))
+        if row is None:
+            continue
+        close(f"{subject_id} slope", row[1], slope)
+        close(f"{subject_id} slope se", row[2], se, rel=1e-6, abs_tol=1e-7)
+        close(f"{subject_id} slope ci low", row[3], low, rel=1e-6, abs_tol=1e-6)
+        close(f"{subject_id} slope ci high", row[4], high, rel=1e-6, abs_tol=1e-6)
+        check(f"{subject_id} df", row[6] == df, str(row[6]))
+        check(f"{subject_id} slope p", row[5] is not None and abs(row[5] - p) <= 5e-4, str(row[5]))
+    check("slope ci summary", result["slopeCi"]["summary"]["n_ci_excludes_zero"] == 0,
+          str(result["slopeCi"]["summary"]))
+
+    random_slope = result["randomSlope"]
+    expected_rs = EXPECTED_RANDOM_SLOPE
+    check("random slope available", random_slope["available"] is True, str(random_slope))
+    close("random slope ri beta", random_slope["riBeta"], expected_rs["ri_beta"])
+    close("random slope rs beta", random_slope["rsBeta"], expected_rs["rs_beta"], rel=1e-5, abs_tol=1e-6)
+    close("random slope rs se", random_slope["rsSe"], expected_rs["rs_se"], rel=1e-5, abs_tol=1e-6)
+    close("random slope lrt", random_slope["lrt"]["statistic"], expected_rs["lrt"], rel=1e-6, abs_tol=1e-6)
+    close("random slope lrt p", random_slope["lrt"]["p_value"], expected_rs["lrt_p"], rel=1e-5, abs_tol=1e-6)
+    close("random slope naive p", random_slope["lrt"]["p_value_naive_df2"], expected_rs["lrt_p_naive"], rel=1e-5, abs_tol=1e-6)
+    close("random slope aic delta", random_slope["aic"]["delta"], expected_rs["aic_delta"], rel=1e-5, abs_tol=1e-5)
+    close("random slope var slope", random_slope["covariance"]["var_slope"], expected_rs["var_slope"], rel=1e-4, abs_tol=1e-4)
+    close("random slope corr", random_slope["covariance"]["corr_intercept_slope"], expected_rs["corr"], rel=1e-4, abs_tol=1e-5)
+    check("random slope prefers intercept", random_slope["preferred"] == "random_intercept", str(random_slope["preferred"]))
+    check("random slope refuses a factor",
+          result["randomSlopeRefused"]["available"] is False and "연속" in str(result["randomSlopeRefused"]["reason"]),
+          str(result["randomSlopeRefused"]))
+
+    forest = result["forest"]
+    check("forest items", forest["items"] == 4, str(forest))
+    check("forest svg", forest["isSvg"] and forest["bytes"] > 1200, str(forest["bytes"]))
+    check("forest texts and marks", forest["textCount"] >= 6 and forest["hasCircle"] and forest["hasErrorBar"], str(forest))
+    ui_forest = result["uiForest"]
+    check("UI forest svg", ui_forest["svg"] is True, str(ui_forest))
+    check("UI model comparison", ui_forest["compare"] is True and ui_forest["compareRows"] == 7, str(ui_forest))
+    cohort_rs = result["cohortRandomSlope"]
+    check("cohort random slope comparisons", cohort_rs["count"] == 6, str(cohort_rs))
+    bundle_v06 = result["bundleV06"]
+    check("bundle v0.6 random slope", bundle_v06["schema"] == "0.6.0" and bundle_v06["randomSlope"] == 6
+          and bundle_v06["slopeCi"] is True and bundle_v06["metaSlope"]["n_tested"] == 6, str(bundle_v06))
 
     # ---- v0.5: RRI engine and Excel input
     xlsx = result["rriXlsx"]

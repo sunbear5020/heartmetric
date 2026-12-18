@@ -1,5 +1,5 @@
 /* =============================================================================
-   HEARTMETRIC — browser workbench · v0.5.0
+   HEARTMETRIC — browser workbench · v0.6.0
    Clean-room, MIT · FEI · HEL Lab, Gyeongsang National University
    -----------------------------------------------------------------------------
    Everything here runs locally in the browser. No network calls, no uploads.
@@ -18,15 +18,15 @@
      stats    → welch / pairedT / cohensDz / permutationP / signTest / subjectPairs
                 + benjaminiHochberg / holmBonferroni (one family per table)
      corr     → pearson / spearman / olsRegression
-     export   → buildBundle (schema 0.5.0) / markdownReport / cleaned CSV
+     export   → buildBundle (schema 0.6.0) / markdownReport / cleaned CSV
 
    The demonstration series is generated in this file (100 % synthetic).
    ========================================================================== */
 (() => {
   'use strict';
 
-  const VERSION = '0.5.0';
-  const SCHEMA_VERSION = '0.5.0';
+  const VERSION = '0.6.0';
+  const SCHEMA_VERSION = '0.6.0';
   const NIGHT = { start: 22, end: 6 };
   const OVERNIGHT_LOOKBACK_HOURS = 14;
   const MORNING_WINDOW = [5, 12];
@@ -1535,6 +1535,8 @@
     return x >= 0 ? 1 - ans : ans - 1;
   }
 
+  const erfc = (x) => 1 - erf(x);
+
   const normalSf = (z) => 0.5 * (1 - erf(z / Math.SQRT2));
 
   function invertMatrix(matrix) {
@@ -1662,6 +1664,8 @@
         cov: inv.map((row) => row.map((value) => value * sigma2e)),
         sigma2e,
         sigma2u: lam * sigma2e,
+        logdetV,
+        logdetX,
       };
     };
 
@@ -1688,6 +1692,8 @@
     const sigma2f = fitted.reduce((sum, value) => sum + (value - meanFitted) ** 2, 0) / Math.max(1, n - 1);
     const total = sigma2f + final.sigma2u + final.sigma2e;
     const icc = final.sigma2u / Math.max(final.sigma2u + final.sigma2e, 1e-300);
+    const remlLogLik = -0.5 * ((n - p) * Math.log(2 * Math.PI) + (n - p) * Math.log(final.sigma2e)
+      + final.logdetV + final.logdetX + (n - p));
     return {
       converged: true,
       singular: logLambda <= lowBound + 1e-6,
@@ -1700,6 +1706,266 @@
       r2Conditional: total > 0 ? clamp((sigma2f + final.sigma2u) / total, 0, 1) : NaN,
       nObs: n,
       nSubjects: k,
+      remlLogLik,
+    };
+  }
+
+  /* --------------------------------------- v0.6 random-slope LMM (REML) */
+  // Same model as heartmetric_core/mixed.py: outcome ~ predictor + (1 + predictor | subject),
+  // a 2x2 unstructured covariance D profiled over sigma2_e. D is parametrized by its
+  // Cholesky factor L = [[l11, 0], [l21, l22]] so every candidate is positive definite,
+  // and each subject's V_i^-1 = I - Z_i (D^-1 + Z_i'Z_i)^-1 Z_i' (Woodbury).
+  function nelderMead3(func, start, step = 0.6, maxIter = 600, tol = 1e-10) {
+    let simplex = [start.slice()];
+    for (let i = 0; i < 3; i += 1) {
+      const point = start.slice();
+      point[i] += step;
+      simplex.push(point);
+    }
+    let values = simplex.map(func);
+    for (let iter = 0; iter < maxIter; iter += 1) {
+      const order = [0, 1, 2, 3].sort((a, b) => values[a] - values[b]);
+      simplex = order.map((i) => simplex[i]);
+      values = order.map((i) => values[i]);
+      if (Math.abs(values[3] - values[0]) <= tol * (Math.abs(values[0]) + 1)) break;
+      const centroid = [0, 1, 2].map((j) => (simplex[0][j] + simplex[1][j] + simplex[2][j]) / 3);
+      const worst = simplex[3];
+      const reflected = centroid.map((c, j) => c + (c - worst[j]));
+      const fReflected = func(reflected);
+      if (fReflected < values[0]) {
+        const expanded = centroid.map((c, j) => c + 2 * (c - worst[j]));
+        const fExpanded = func(expanded);
+        if (fExpanded < fReflected) { simplex[3] = expanded; values[3] = fExpanded; }
+        else { simplex[3] = reflected; values[3] = fReflected; }
+      } else if (fReflected < values[2]) {
+        simplex[3] = reflected; values[3] = fReflected;
+      } else {
+        const contracted = centroid.map((c, j) => c + 0.5 * (worst[j] - c));
+        const fContracted = func(contracted);
+        if (fContracted < values[3]) { simplex[3] = contracted; values[3] = fContracted; }
+        else {
+          const best = simplex[0].slice();
+          simplex = [best, ...[1, 2, 3].map((i) => best.map((b, j) => b + 0.5 * (simplex[i][j] - b)))];
+          values = simplex.map(func);
+        }
+      }
+    }
+    let bestIndex = 0;
+    values.forEach((value, i) => { if (value < values[bestIndex]) bestIndex = i; });
+    return { point: simplex[bestIndex], value: values[bestIndex] };
+  }
+
+  function fitRandomSlope(y, X, Z, groups) {
+    const n = y.length;
+    const p = X[0].length;
+    const labels = [];
+    const index = new Map();
+    groups.forEach((g) => { if (!index.has(g)) { index.set(g, labels.length); labels.push(g); } });
+    const k = labels.length;
+    if (k < 3) return { converged: false, reason: `피험자가 3명 미만이라 기울기 분산을 추정할 수 없습니다 (k=${k})` };
+    if (n <= p + k) return { converged: false, reason: '행이 모수보다 충분히 많지 않습니다' };
+    const groupIndex = groups.map((g) => index.get(g));
+    const ZtZ = Array.from({ length: k }, () => [[0, 0], [0, 0]]);
+    const ZtX = Array.from({ length: k }, () => [[0, 0], [0, 0]]);
+    const XtX = Array.from({ length: k }, () => [[0, 0], [0, 0]]);
+    const Zty = Array.from({ length: k }, () => [0, 0]);
+    const Xty = Array.from({ length: k }, () => [0, 0]);
+    let yty = 0;
+    for (let i = 0; i < n; i += 1) {
+      const g = groupIndex[i];
+      for (let a = 0; a < 2; a += 1) {
+        Zty[g][a] += Z[i][a] * y[i];
+        for (let b = 0; b < 2; b += 1) ZtZ[g][a][b] += Z[i][a] * Z[i][b];
+        for (let b = 0; b < p; b += 1) ZtX[g][a][b] += Z[i][a] * X[i][b];
+      }
+      for (let b = 0; b < p; b += 1) {
+        Xty[g][b] += X[i][b] * y[i];
+        for (let c = 0; c < p; c += 1) XtX[g][b][c] += X[i][b] * X[i][c];
+      }
+      yty += y[i] * y[i];
+    }
+    const xtxTotal = [[0, 0], [0, 0]];
+    const xtyTotal = [0, 0];
+    for (let g = 0; g < k; g += 1) {
+      for (let a = 0; a < p; a += 1) {
+        xtyTotal[a] += Xty[g][a];
+        for (let b = 0; b < p; b += 1) xtxTotal[a][b] += XtX[g][a][b];
+      }
+    }
+
+    const evaluate = (theta) => {
+      const l11 = Math.exp(theta[0]);
+      const l21 = theta[1];
+      const l22 = Math.exp(theta[2]);
+      const D = [[l11 * l11, l11 * l21], [l11 * l21, l21 * l21 + l22 * l22]];
+      const Dinv = invertMatrix(D);
+      if (!Dinv) return null;
+      const coreInvs = [];
+      let logdetV = 2 * (theta[0] + theta[2]) * k;
+      const xtvx = [[0, 0], [0, 0]];
+      const xtvy = [0, 0];
+      for (let g = 0; g < k; g += 1) {
+        const core = [[Dinv[0][0] + ZtZ[g][0][0], Dinv[0][1] + ZtZ[g][0][1]],
+          [Dinv[1][0] + ZtZ[g][1][0], Dinv[1][1] + ZtZ[g][1][1]]];
+        const coreInv = invertMatrix(core);
+        if (!coreInv) return null;
+        const ld = logDet(core);
+        if (!Number.isFinite(ld)) return null;
+        logdetV += ld;
+        coreInvs.push(coreInv);
+        for (let a = 0; a < p; a += 1) {
+          for (let b = 0; b < p; b += 1) {
+            let sum = 0;
+            for (let s = 0; s < 2; s += 1) for (let t = 0; t < 2; t += 1) sum += ZtX[g][s][a] * coreInv[s][t] * ZtX[g][t][b];
+            xtvx[a][b] += XtX[g][a][b] - sum;
+          }
+          let sumY = 0;
+          for (let s = 0; s < 2; s += 1) for (let t = 0; t < 2; t += 1) sumY += ZtX[g][s][a] * coreInv[s][t] * Zty[g][t];
+          xtvy[a] += Xty[g][a] - sumY;
+        }
+      }
+      const inv = invertMatrix(xtvx);
+      if (!inv) return null;
+      const logdetX = logDet(xtvx);
+      if (!Number.isFinite(logdetX)) return null;
+      const beta = matVec(inv, xtvy);
+      const resid = y.map((value, i) => value - X[i].reduce((sum, xij, a) => sum + xij * beta[a], 0));
+      const Zr = Array.from({ length: k }, () => [0, 0]);
+      resid.forEach((value, i) => { Zr[groupIndex[i]][0] += Z[i][0] * value; Zr[groupIndex[i]][1] += Z[i][1] * value; });
+      let rtv = resid.reduce((sum, value) => sum + value * value, 0);
+      for (let g = 0; g < k; g += 1) {
+        let q = 0;
+        for (let s = 0; s < 2; s += 1) for (let t = 0; t < 2; t += 1) q += Zr[g][s] * coreInvs[g][s][t] * Zr[g][t];
+        rtv -= q;
+      }
+      rtv = Math.max(rtv, 1e-300);
+      const sigma2e = rtv / (n - p);
+      const criterion = logdetV + logdetX + (n - p) * Math.log(sigma2e);
+      const remlLogLik = -0.5 * ((n - p) * Math.log(2 * Math.PI) + (n - p) * Math.log(sigma2e)
+        + logdetV + logdetX + (n - p));
+      return { criterion, remlLogLik, D, sigma2e, beta, cov: inv.map((row) => row.map((value) => value * sigma2e)) };
+    };
+
+    const objective = (theta) => { const comp = evaluate(theta); return comp ? comp.criterion : Infinity; };
+    const starts = [[0, 0, -1], [0.5, 0, 0.5], [-0.5, 0, 1.5]];
+    let best = null;
+    starts.forEach((start) => {
+      let step = nelderMead3(objective, start, 0.6, 600);
+      step = nelderMead3(objective, step.point, 0.03, 400);
+      if (Number.isFinite(step.value) && (!best || step.value < best.value)) best = step;
+    });
+    if (!best) return { converged: false, reason: 'REML 최적점을 찾지 못했습니다' };
+    const final = evaluate(best.point);
+    if (!final) return { converged: false, reason: 'REML 최적점을 계산하지 못했습니다' };
+    const se = final.cov.map((row, i) => Math.sqrt(Math.max(row[i], 0)));
+    const varIntercept = final.D[0][0];
+    const varSlope = final.D[1][1];
+    const corr = (varIntercept > 0 && varSlope > 0)
+      ? final.D[0][1] / Math.sqrt(varIntercept * varSlope) : NaN;
+    return {
+      converged: true,
+      singular: varSlope < 1e-6 || (Number.isFinite(corr) && Math.abs(corr) > 0.9999),
+      beta: final.beta,
+      se,
+      covRe: final.D.map((row) => row.map((value) => value * final.sigma2e)),
+      sigma2e: final.sigma2e,
+      varIntercept: varIntercept * final.sigma2e,
+      varSlope: varSlope * final.sigma2e,
+      covInterceptSlope: final.D[0][1] * final.sigma2e,
+      corr: Number.isFinite(corr) ? corr : null,
+      remlLogLik: final.remlLogLik,
+      nObs: n,
+      nSubjects: k,
+    };
+  }
+
+  function chi2Sf(statistic, df) {
+    if (!Number.isFinite(statistic) || statistic <= 0) return 1;
+    if (df === 1) return erfc(Math.sqrt(statistic / 2));
+    if (df === 2) return Math.exp(-statistic / 2);
+    return NaN;
+  }
+
+  function compareRandomSlope(rows, outcome, predictor) {
+    const base = { outcome, predictor, available: false };
+    const usable = rows.filter((row) => Number.isFinite(row[outcome])
+      && row[SUBJECT] !== undefined && row[SUBJECT] !== null && String(row[SUBJECT]).trim() !== '');
+    if (!usable.length) return { ...base, reason: '완전한 행이 없습니다' };
+    const values = usable.map((row) => Number(row[predictor]));
+    if (!values.every((value) => Number.isFinite(value)) || new Set(values.map((value) => value.toFixed(12))).size < 3) {
+      return { ...base, reason: '랜덤 기울기는 값이 세 가지 이상인 연속 예측변수에서만 추정합니다' };
+    }
+    const y = usable.map((row) => row[outcome]);
+    const groups = usable.map((row) => String(row[SUBJECT]));
+    const counts = new Map();
+    groups.forEach((g) => counts.set(g, (counts.get(g) || 0) + 1));
+    const repeated = [...counts.values()].filter((count) => count >= 2).length;
+    if (counts.size < 3 || repeated < 3) {
+      return { ...base, reason: '반복 측정이 있는 피험자가 3명 미만이라 기울기 분산을 식별할 수 없습니다' };
+    }
+    const variation = new Map();
+    usable.forEach((row) => {
+      const key = String(row[SUBJECT]);
+      if (!variation.has(key)) variation.set(key, new Set());
+      variation.get(key).add(row[predictor].toFixed(12));
+    });
+    if ([...variation.values()].filter((set) => set.size >= 2).length < 3) {
+      return { ...base, reason: '노출 값이 두 가지 이상인 피험자가 3명 미만입니다' };
+    }
+    const X = usable.map((row) => [1, row[predictor]]);
+    const ri = fitRandomIntercept(y, X, groups);
+    if (!ri.converged) return { ...base, reason: ri.reason || '랜덤 절편 모형이 수렴하지 않았습니다' };
+    const rs = fitRandomSlope(y, X, X.map((row) => row.slice()), groups);
+    const n = y.length;
+    const p = 2;
+    const nResid = n - p;
+    const brief = (fit, kParams) => ({
+      terms: [
+        mixedTerm('(Intercept)', fit.beta[0], fit.se[0]),
+        mixedTerm(predictor, fit.beta[1], fit.se[1]),
+      ],
+      remlLogLik: fit.remlLogLik,
+      kParams,
+      aic: -2 * fit.remlLogLik + 2 * kParams,
+      bic: -2 * fit.remlLogLik + kParams * Math.log(Math.max(nResid, 2)),
+    });
+    const riBrief = brief(ri, 2);
+    if (!rs.converged) {
+      return { ...base, reason: rs.reason || '랜덤 기울기 모형이 수렴하지 않았습니다', random_intercept: riBrief };
+    }
+    const rsBrief = brief(rs, 4);
+    const rawStatistic = 2 * (rs.remlLogLik - ri.remlLogLik);
+    const improved = rawStatistic > 0;
+    const statistic = Math.max(rawStatistic, 0);
+    const pMixture = clamp(0.5 * chi2Sf(statistic, 1) + 0.5 * chi2Sf(statistic, 2), 0, 1);
+    const pNaive = clamp(chi2Sf(statistic, 2), 0, 1);
+    const notes = [];
+    if (!improved) notes.push('랜덤 기울기 모형의 REML 우도가 좋아지지 않았습니다(2Δℓ ≤ 0).');
+    if (rs.singular) notes.push('특이점: 기울기 분산이 0에 붙었거나 절편–기울기 상관이 ±1에 가깝습니다. 랜덤 절편 모형을 쓰세요.');
+    return {
+      ...base,
+      available: true,
+      reason: null,
+      n_obs: n,
+      n_subjects: counts.size,
+      random_intercept: riBrief,
+      random_slope: rsBrief,
+      lrt: {
+        statistic, df: 2, p_value: pMixture, p_value_naive_df2: pNaive,
+        test: 'mixture_chi2_1_2', improved,
+      },
+      aic: { random_intercept: riBrief.aic, random_slope: rsBrief.aic, delta: rsBrief.aic - riBrief.aic },
+      bic: { random_intercept: riBrief.bic, random_slope: rsBrief.bic, delta: rsBrief.bic - riBrief.bic },
+      preferred: (improved && !rs.singular && rsBrief.aic < riBrief.aic) ? 'random_slope' : 'random_intercept',
+      covariance: {
+        var_intercept: rs.varIntercept,
+        cov_intercept_slope: rs.covInterceptSlope,
+        var_slope: rs.varSlope,
+        sd_slope: Math.sqrt(Math.max(rs.varSlope, 0)),
+        corr_intercept_slope: rs.corr,
+        sigma2_resid: rs.sigma2e,
+      },
+      notes,
     };
   }
 
@@ -1797,8 +2063,10 @@
     const skipped = {};
     const add = (outcome, predictor, reference) => {
       const model = fitMixedModel(rows, outcome, predictor, { reference });
-      if (model.available) models.push(model);
-      else skipped[`${outcome} ~ ${predictor}`] = model.reason;
+      if (model.available) {
+        if (model.type === 'continuous') model.random_slope = compareRandomSlope(rows, outcome, predictor);
+        models.push(model);
+      } else skipped[`${outcome} ~ ${predictor}`] = model.reason;
     };
     const conditionLevels = new Set(rows.map((row) => row.condition).filter((value) => value !== undefined && value !== null));
     if (conditionLevels.size >= 2) {
@@ -1813,6 +2081,7 @@
     });
     if (!models.length) return { ...base, skipped, reason: '적합할 수 있는 모형이 없습니다' };
     const primaryModel = models.find((model) => model.outcome === 'sbp' && model.predictor === 'condition') || models[0];
+    const comparisons = models.map((model) => model.random_slope).filter((item) => item && item.available);
     return {
       ...base,
       available: true,
@@ -1821,11 +2090,18 @@
       reference: options.reference || 'urban',
       primary: `${primaryModel.outcome} ~ ${primaryModel.predictor}`,
       models,
+      random_slope: comparisons,
+      random_slope_skipped: models
+        .map((model) => model.random_slope)
+        .filter((item) => item && !item.available)
+        .map((item) => ({ outcome: item.outcome, predictor: item.predictor, reason: item.reason })),
+      n_slope_preferred: comparisons.filter((item) => item.preferred === 'random_slope').length,
       skipped,
       notes: [
         'ICC = σ²_subject / (σ²_subject + σ²_resid); 0이면 OLS와 같고, 클수록 개인차가 큽니다.',
         'R² marginal은 고정효과만, conditional은 랜덤 절편까지 포함한 Nakagawa & Schielzeth (2013) 정의입니다.',
         'p는 추정된 분산성분을 조건으로 한 Wald z입니다. 소표본에서는 모수 부트스트랩이 더 정직합니다.',
+        '랜덤 기울기 모형(1 + predictor | subject)은 연속 노출에만 적합하며, 가능도비 검정은 경계 검정입니다.',
       ],
     };
   }
@@ -1858,7 +2134,31 @@
       if (!sxx || sxx <= 0) return;
       const slope = sxy / sxx;
       const r = sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : NaN;
-      entries.push({ subject_id: subject, n: group.length, slope, r: Number.isFinite(r) ? r : null, mean_outcome: my, mean_predictor: mx });
+      const intercept = my - slope * mx;
+      let sse = 0;
+      for (let i = 0; i < xs.length; i += 1) sse += (ys[i] - (intercept + slope * xs[i])) ** 2;
+      const df = xs.length - 2;
+      const slopeSe = df >= 1 && sse > 0 ? Math.sqrt(sse / df / sxx) : NaN;
+      const slopeT = Number.isFinite(slopeSe) && slopeSe > 0 ? slope / slopeSe : NaN;
+      const slopeP = Number.isFinite(slopeT) ? 2 * tSf(Math.abs(slopeT), df) : NaN;
+      let ciLow = NaN;
+      let ciHigh = NaN;
+      if (Number.isFinite(slopeSe) && df >= 1) {
+        const critical = tQuantile(0.975, df);
+        ciLow = slope - critical * slopeSe;
+        ciHigh = slope + critical * slopeSe;
+      }
+      entries.push({
+        subject_id: subject, n: group.length, slope,
+        slope_se: Number.isFinite(slopeSe) ? slopeSe : null,
+        slope_t: Number.isFinite(slopeT) ? slopeT : null,
+        slope_p: Number.isFinite(slopeP) ? slopeP : null,
+        slope_ci_low: Number.isFinite(ciLow) ? ciLow : null,
+        slope_ci_high: Number.isFinite(ciHigh) ? ciHigh : null,
+        df,
+        r: Number.isFinite(r) ? r : null,
+        mean_outcome: my, mean_predictor: mx,
+      });
     });
     if (!entries.length) return { available: false, outcome, predictor, subjects: [], summary: {}, reason: `예측변수 변화가 있는 완전한 쌍이 ${minN}개 이상인 피험자가 없습니다` };
     if (entries.length < 2) return { available: false, outcome, predictor, subjects: [], summary: {}, reason: '피험자가 2명 미만이라 사람 사이 민감도를 비교할 수 없습니다' };
@@ -1881,7 +2181,11 @@
         max_slope: Math.max(...values),
         n_high: entries.filter((entry) => entry.sensitivity === 'high').length,
         n_low: entries.filter((entry) => entry.sensitivity === 'low').length,
+        n_ci_excludes_zero: entries.filter((entry) => entry.slope_ci_low !== null
+          && entry.slope_ci_high !== null
+          && (entry.slope_ci_low > 0 || entry.slope_ci_high < 0)).length,
         definition: 'high = slope above the cross-subject median; low = at or below it (descriptive cut)',
+        ci_method: 't(n−2) two-sided 95% interval of each subject\'s own OLS slope',
       },
     };
   }
@@ -2888,6 +3192,10 @@
     laird: 'Laird, N. M. & Ware, J. H. (1982). Random-effects models for longitudinal data. Biometrics 38(4):963–974. DOI 10.2307/2529876',
     nakagawa: 'Nakagawa, S. & Schielzeth, H. (2013). A general and simple method for obtaining R² from GLMMs. Methods Ecol. Evol. 4(2):133–142. DOI 10.1111/j.2041-210x.2012.00261.x',
     lme4: 'Bates, D., Mächler, M., Bolker, B. & Walker, S. (2015). Fitting linear mixed-effects models using lme4. J. Stat. Softw. 67(1):1–48. DOI 10.18637/jss.v067.i01',
+    pinheiro: 'Pinheiro, J. C. & Bates, D. M. (2000). Mixed-Effects Models in S and S-PLUS. Springer. DOI 10.1007/b98882',
+    selfLiang: 'Self, S. G. & Liang, K.-Y. (1987). Asymptotic properties of MLE and likelihood ratio tests under nonstandard conditions. JASA 82(398):605–610',
+    stramLee: 'Stram, D. O. & Lee, J. W. (1994). Variance components testing in the longitudinal mixed effects model. Biometrics 50(4):1171–1177',
+    efron: 'Efron, B. & Tibshirani, R. J. (1993). An Introduction to the Bootstrap. Chapman & Hall',
     dipping: 'Ambulatory BP convention — normal 10–20 %, non-dipper 0–10 %, reverse < 0 %, extreme > 20 %',
     taskForce: 'Task Force of the ESC and NASPE (1996). Heart rate variability: standards of measurement, physiological interpretation, and clinical use. Circulation 93(5):1043–1065',
     shaffer: 'Shaffer, F. & Ginsberg, J. P. (2017). An Overview of Heart Rate Variability Metrics and Norms. Front. Public Health 5:258. DOI 10.3389/fpubh.2017.00258',
@@ -2934,6 +3242,11 @@
     { key: 'nakagawa_r2', label: 'Nakagawa R² (marginal · conditional)', unit: '0–1', kind: 'derived', formula: 'R²m = σ²_fixed / (σ²_fixed + σ²_subject + σ²_resid); R²c = (σ²_fixed + σ²_subject) / (…)', boundary: '설명된 분산의 비율일 뿐 예측 정확도가 아니며, 변수를 더하면 자동으로 올라갑니다. 다른 데이터셋의 R²와 직접 비교하지 않습니다.' },
     { key: 'within_subject_z', label: '피험자 내 Z-score · 기준 Δ', unit: 'SD units · Δ', kind: 'derived', formula: 'z_ij = (y_ij − ȳ_i) / SD_i; Δ_i = ȳ_i(condition) − ȳ_i(baseline)', boundary: '사람 사이 차이는 제거되지만 관측이 적은 사람의 SD는 불안정합니다. Δ는 지정한 기준 조건(기본 urban)의 그 사람 평균 대비입니다.' },
     { key: 'subject_slopes', label: '피험자별 민감도 기울기', unit: 'outcome per predictor', kind: 'exploratory', formula: '사람 i의 OLS 기울기 b_i, n_i ≥ 3 · r_i = 상관', boundary: '한 사람 안의 기울기입니다. high/low는 중앙값 기준의 서술적 분할이며 임상 민감군의 정의가 아닙니다.' },
+    { key: 'lmm_random_slope', label: '랜덤 기울기 혼합효과모형', unit: 'β, SE, z, p · 2×2 분산', kind: 'derived', formula: 'y_ij = x_ij′β + u_0i + u_1i·x_ij + e_ij, (u_0i,u_1i)~N(0,D), D 2×2 비구조 (Cholesky 재모수화 · REML)', boundary: '연속 예측변수에서만 적합합니다. 기울기 분산이 식별되지 않아 경계(0 또는 |r|=1)에 붙으면 특이점으로 보고하고 랜덤 절편 모형을 유지합니다.' },
+    { key: 'lmm_lrt_aic_bic', label: '모형 비교 — LRT · AIC · BIC', unit: '2Δℓ, p · ΔAIC/ΔBIC', kind: 'derived', formula: '2Δℓ = 2(ℓ_RS − ℓ_RI) (REML); p = ½χ²₁+½χ²₂ 상측확률 · AIC = −2ℓ+2k, BIC = −2ℓ+k·ln(n−p)', boundary: 'H0에서 기울기 분산이 경계에 있어 혼합분포로 보정했고, χ²₂ 기준 p도 함께 봅니다. 피험자가 적으면 p가 작게 나오기 쉽고, 정보기준 차이 2~4는 근소합니다.' },
+    { key: 'subject_slope_ci', label: '피험자별 기울기 95% 신뢰구간', unit: 'outcome per predictor', kind: 'derived', formula: 'b_i ± t(0.975, n_i−2)·SE(b_i), SE = √(SSE_i/(n_i−2)/Sxx_i)', boundary: '그 사람 자신의 잔차에서 나온 구간입니다. 넓다고 측정이 틀린 것이 아니며, 구간 겹침은 차이 없음의 검정이 아닙니다.' },
+    { key: 'parametric_bootstrap_ci', label: '모수 부트스트랩 (Python 엔진)', unit: 'β · 95% CI · p', kind: 'derived', formula: '적합모형에서 B회 재표본 후 백분위 구간 · β=0 고정 귀무 시뮬레이션의 몬테카를로 p (seed 5020)', boundary: '모형이 참일 때만 유효합니다. 웹 워크벤치는 계산하지 않고 Python 엔진(--bootstrap)에서만 나옵니다.' },
+    { key: 'forest_plot_figure', label: '포레스트 플롯 (피험자별 95% CI)', unit: 'SVG · PNG 2×', kind: 'derived', formula: '피험자별 기울기 점 + t(n−2) 95% CI 가로막대 + 0 기준선 + 혼합모형 β 밴드', boundary: '표의 값을 그대로 그립니다. 밴드는 평균적인 사람의 고정효과이며 개인 기울기의 예측구간이 아닙니다.' },
     { key: 'overnight_morning', label: '야간 → 아침 커프 결합', unit: 'n rows · lag min', kind: 'derived', formula: 'anchor = 05:00–12:00 커프, 동일 subject의 0 ≤ (anchor − 관측) ≤ 14시간 행을 가장 가까운 것부터 역할별 1개', boundary: '값을 옮기거나 보간하지 않습니다. 야간 집계는 03:00에 배치된 수면 평균이므로 lag을 함께 읽으세요.' },
     { key: 'timeline_gap_map', label: '스트림 타임라인 갭 맵', unit: 'date × stream cell', kind: 'derived', formula: 'matched(전부 결합) · partial(일부) · unmatched(행은 있으나 미결합) · missing(그날 없음)', boundary: '관측이 없는 칸은 결측이며 메우지 않습니다. 스트림별 관측 기간 차이로 앞뒤가 결측으로 보이는 것은 정상입니다.' },
   ];
@@ -3110,6 +3423,10 @@
       kpis.innerHTML = '';
       tbody.innerHTML = `<tr><td colspan="10" class="muted">혼합효과모형을 적합하지 않았습니다 — ${escapeHtml(block.reason || '사유 없음')}. 같은 피험자의 반복 측정이 있는 데이터(예: 코호트 6인 데모)에서 계산됩니다.</td></tr>`;
       if (slopesBox) slopesBox.innerHTML = '<p class="muted">피험자별 기울기는 피험자가 2명 이상이고 각자 3회 이상 측정될 때 표시됩니다.</p>';
+      const forestBox = $('mixedForest');
+      if (forestBox) forestBox.innerHTML = '<p class="muted">피험자별 기울기가 있으면 95% CI 포레스트 플롯이 그려집니다.</p>';
+      const compareBox = $('mixedCompare');
+      if (compareBox) compareBox.innerHTML = '<p class="muted">랜덤 절편 vs 랜덤 기울기 비교는 반복측정이 있는 데이터에서 계산됩니다.</p>';
       if (note) note.textContent = '반복측정을 독립으로 세지 않기 위해 사람마다 랜덤 절편을 두는 모형입니다.';
       return;
     }
@@ -3148,6 +3465,8 @@
       note.textContent = `랜덤 절편 선형혼합효과모형 (REML) · p는 Wald z · ICC는 사람 사이 고정 차이의 분산 비중. `
         + `소표본에서는 p가 반보수적일 수 있습니다.${skipped.length ? ` 적합하지 않은 모형: ${skipped.map(([key, why]) => `${key} — ${why}`).join(' · ')}` : ''}`;
     }
+    renderForestPlot();
+    renderModelCompare(block);
     if (!slopesBox) return;
     const slopesList = [subjectSlopes(state.rows, 'sbp', 'env_load'), subjectSlopes(state.rows, 'rmssd', 'env_load')]
       .filter((item) => item.available);
@@ -3173,6 +3492,273 @@
         ${rows}
       </div>`;
     }).join('');
+  }
+
+  function renderForestPlot() {
+    const box = $('mixedForest');
+    if (!box) return;
+    const block = subjectSlopes(state.rows, 'sbp', 'env_load');
+    if (!block.available) {
+      box.innerHTML = '<p class="muted">피험자별 기울기가 있으면 95% CI 포레스트 플롯이 그려집니다.</p>';
+      return;
+    }
+    const mixed = currentMixed();
+    const model = (mixed.models || []).find((item) => item.outcome === 'sbp' && item.predictor === 'env_load');
+    const term = model ? model.terms.find((item) => item.term !== '(Intercept)') : null;
+    const fixed = term ? { beta: term.beta, ciLow: term.ciLow, ciHigh: term.ciHigh } : null;
+    const data = forestPlotData(block, fixed);
+    box.innerHTML = data ? forestPlotSvg(data) : '<p class="muted">기울기를 그릴 피험자가 없습니다.</p>';
+  }
+
+  function renderModelCompare(block) {
+    const box = $('mixedCompare');
+    if (!box) return;
+    const comparisons = (block.random_slope || []);
+    if (!comparisons.length) {
+      const skipped = (block.random_slope_skipped || []).map((item) => `${item.outcome} ~ ${item.predictor} — ${item.reason}`);
+      box.innerHTML = `<p class="muted">랜덤 기울기 비교를 적합하지 못했습니다.${skipped.length ? ` ${escapeHtml(skipped.join(' · '))}` : ''}</p>`;
+      return;
+    }
+    const label = (metric) => METRIC_LABELS[metric] || metric;
+    const rows = comparisons.map((item) => {
+      const aic = item.aic || {};
+      const bic = item.bic || {};
+      const lrt = item.lrt || {};
+      const covariance = item.covariance || {};
+      const singular = (item.notes || []).some((text) => String(text).includes('특이점'));
+      const preferred = item.preferred === 'random_slope';
+      return `<tr class="${preferred ? 'row-preferred' : ''}">
+        <td class="metric-name">${escapeHtml(label(item.outcome))}</td>
+        <td>${escapeHtml(item.predictor === 'condition' ? '조건' : label(item.predictor))}</td>
+        <td>${fmt(aic.random_intercept, 2)} → ${fmt(aic.random_slope, 2)}</td>
+        <td>${fmt(aic.delta, 2)}</td>
+        <td>${fmt(bic.delta, 2)}</td>
+        <td>${fmt(lrt.statistic, 2)}</td>
+        <td>${fmtP(lrt.p_value)}</td>
+        <td>${fmtP(lrt.p_value_naive_df2)}</td>
+        <td>${fmt(covariance.var_slope, 3)}</td>
+        <td>${fmt(covariance.corr_intercept_slope, 2)}</td>
+        <td>${preferred ? '<span class="badge-ok">기울기</span>' : singular ? '<span class="badge-warn">특이점</span>' : '절편'}</td>
+      </tr>`;
+    }).join('');
+    const preferredCount = comparisons.filter((item) => item.preferred === 'random_slope').length;
+    box.innerHTML = `
+      <div class="table-scroll">
+        <table class="data-table compare-table">
+          <thead><tr><th>결과</th><th>예측변수</th><th>AIC (절편 → 기울기)</th><th>ΔAIC</th><th>ΔBIC</th><th>2Δℓ</th><th>p (경계)</th><th>p (χ²₂)</th><th>기울기 분산</th><th>상관</th><th>선호</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <p class="table-foot">가능도비 검정은 경계 검정이라 ½χ²₁+½χ²₂ 혼합분포로 계산했습니다(Self &amp; Liang 1987; Stram &amp; Lee 1994). AIC·BIC는 고정효과가 같은 두 모형의 REML 우도로 계산한 값이며, 특이점(기울기 분산 0 · |r|≈1)이면 랜덤 기울기를 채택하지 않습니다. 이번 데이터에서 랜덤 기울기를 선호한 모형: <b>${preferredCount} / ${comparisons.length}</b>.</p>`;
+  }
+
+  /* ------------------------------------------------ v0.6 forest plot (SVG) */
+  function forestPlotData(block, fixed) {
+    if (!block || !block.available || !block.subjects || !block.subjects.length) return null;
+    const items = block.subjects
+      .filter((row) => Number.isFinite(row.slope))
+      .slice()
+      .sort((a, b) => b.slope - a.slope)
+      .map((row) => ({
+        id: String(row.subject_id),
+        n: row.n,
+        slope: row.slope,
+        low: Number.isFinite(row.slope_ci_low) ? row.slope_ci_low : null,
+        high: Number.isFinite(row.slope_ci_high) ? row.slope_ci_high : null,
+        sensitivity: row.sensitivity,
+      }));
+    const bounds = [0];
+    items.forEach((item) => {
+      bounds.push(item.slope);
+      if (item.low !== null) bounds.push(item.low);
+      if (item.high !== null) bounds.push(item.high);
+    });
+    if (fixed) bounds.push(fixed.ciLow, fixed.ciHigh);
+    const finite = bounds.filter((value) => Number.isFinite(value));
+    const lowValue = Math.min(...finite);
+    const highValue = Math.max(...finite);
+    const span = Math.max(highValue - lowValue, 1e-9);
+    const pad = span * 0.08;
+    return {
+      outcome: block.outcome,
+      predictor: block.predictor,
+      items,
+      fixed: fixed && Number.isFinite(fixed.beta) ? fixed : null,
+      xMin: lowValue - pad,
+      xMax: highValue + pad,
+      summary: block.summary || {},
+    };
+  }
+
+  function niceTicks(low, high, count = 5) {
+    const span = high - low;
+    if (!Number.isFinite(span) || span <= 0) return [low];
+    const rawStep = span / count;
+    const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+    const normalized = rawStep / magnitude;
+    const step = (normalized >= 5 ? 5 : normalized >= 2 ? 2 : 1) * magnitude;
+    const start = Math.ceil(low / step) * step;
+    const ticks = [];
+    for (let value = start; value <= high + 1e-9; value += step) ticks.push(Number(value.toFixed(6)));
+    return ticks;
+  }
+
+  function forestPlotSvg(data, options = {}) {
+    if (!data) return '';
+    const width = options.width || 760;
+    const rowHeight = options.rowHeight || 26;
+    const margin = { top: 42, right: 96, bottom: 46, left: 96 };
+    const height = margin.top + margin.bottom + rowHeight * data.items.length;
+    const plotWidth = width - margin.left - margin.right;
+    const x = (value) => margin.left + ((value - data.xMin) / (data.xMax - data.xMin)) * plotWidth;
+    const y = (index) => margin.top + rowHeight * index + rowHeight / 2;
+    const parts = [];
+    parts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="피험자별 기울기 포레스트 플롯">`);
+    parts.push(`<rect width="${width}" height="${height}" fill="#ffffff"/>`);
+    parts.push(`<text x="${margin.left}" y="18" font-family="inherit" font-size="13" fill="#1b1a17">피험자별 기울기와 95% 신뢰구간</text>`);
+    const summary = data.summary || {};
+    const subtitle = [
+      `${summary.n_subjects || data.items.length}명`,
+      summary.median_slope !== undefined && summary.median_slope !== null ? `중앙값 ${fmt(summary.median_slope, 2)}` : '',
+      summary.n_ci_excludes_zero !== undefined ? `95% CI가 0을 포함하지 않는 피험자 ${summary.n_ci_excludes_zero}명` : '',
+    ].filter(Boolean).join(' · ');
+    parts.push(`<text x="${margin.left}" y="33" font-family="inherit" font-size="10" fill="#6b6a66">${escapeHtml(subtitle)}</text>`);
+    if (data.fixed) {
+      const left = x(data.fixed.ciLow);
+      const right = x(data.fixed.ciHigh);
+      parts.push(`<rect x="${left}" y="${margin.top - 6}" width="${Math.max(right - left, 0.6)}" height="${height - margin.top - margin.bottom + 12}" fill="#b06a3b" opacity="0.12"/>`);
+      parts.push(`<line x1="${x(data.fixed.beta)}" y1="${margin.top - 6}" x2="${x(data.fixed.beta)}" y2="${height - margin.bottom + 6}" stroke="#b06a3b" stroke-width="1"/>`);
+    }
+    parts.push(`<line x1="${x(0)}" y1="${margin.top - 6}" x2="${x(0)}" y2="${height - margin.bottom + 6}" stroke="#8a8880" stroke-width="0.8" stroke-dasharray="3 4"/>`);
+    niceTicks(data.xMin, data.xMax).forEach((tick) => {
+      parts.push(`<line x1="${x(tick)}" y1="${margin.top - 6}" x2="${x(tick)}" y2="${height - margin.bottom + 6}" stroke="#eeece5" stroke-width="0.6"/>`);
+      parts.push(`<text x="${x(tick)}" y="${height - margin.bottom + 20}" font-family="inherit" font-size="10" fill="#3d3b36" text-anchor="middle">${tick}</text>`);
+    });
+    data.items.forEach((item, index) => {
+      const cy = y(index);
+      parts.push(`<text x="${margin.left - 10}" y="${cy + 4}" font-family="inherit" font-size="11" fill="#1b1a17" text-anchor="end">${escapeHtml(item.id)}` +
+        (item.n !== undefined && item.n !== null ? ` <tspan fill="#8a8880" font-size="9">n=${item.n}</tspan>` : '') + `</text>`);
+      if (item.low !== null && item.high !== null) {
+        parts.push(`<line x1="${x(item.low)}" y1="${cy}" x2="${x(item.high)}" y2="${cy}" stroke="#5c6b5a" stroke-width="1.1"/>`);
+        parts.push(`<line x1="${x(item.low)}" y1="${cy - 4}" x2="${x(item.low)}" y2="${cy + 4}" stroke="#5c6b5a" stroke-width="1.1"/>`);
+        parts.push(`<line x1="${x(item.high)}" y1="${cy - 4}" x2="${x(item.high)}" y2="${cy + 4}" stroke="#5c6b5a" stroke-width="1.1"/>`);
+      }
+      parts.push(`<circle cx="${x(item.slope)}" cy="${cy}" r="3.1" fill="#1b1a17" stroke="#ffffff" stroke-width="0.7"/>`);
+    });
+    if (data.fixed) {
+      parts.push(`<text x="${width - margin.right + 6}" y="${margin.top + 4}" font-family="inherit" font-size="9" fill="#b06a3b">혼합모형 β ${fmt(data.fixed.beta, 2)}</text>`);
+      parts.push(`<text x="${width - margin.right + 6}" y="${margin.top + 16}" font-family="inherit" font-size="9" fill="#b06a3b">[${fmt(data.fixed.ciLow, 2)}, ${fmt(data.fixed.ciHigh, 2)}]</text>`);
+    }
+    parts.push(`<text x="${margin.left}" y="${height - 8}" font-family="inherit" font-size="9" fill="#6b6a66">x = ${escapeHtml(String(data.outcome).toUpperCase())} per ${escapeHtml(String(data.predictor))} · 가로막대 = 각 피험자 t(n−2) 95% CI · 밴드 = 혼합모형 고정효과</text>`);
+    parts.push('</svg>');
+    return parts.join('');
+  }
+
+  function downloadUrl(name, url) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  function currentForest() {
+    const block = subjectSlopes(state.rows, 'sbp', 'env_load');
+    if (!block.available) return null;
+    const mixed = currentMixed();
+    const model = (mixed.models || []).find((item) => item.outcome === 'sbp' && item.predictor === 'env_load');
+    const term = model ? model.terms.find((item) => item.term !== '(Intercept)') : null;
+    return { block, svgData: forestPlotData(block, term) };
+  }
+
+  function downloadForestSvg() {
+    const current = currentForest();
+    if (!current || !current.svgData) { toast('포레스트 플롯을 그릴 피험자별 기울기가 없습니다'); return; }
+    download('heartmetric_slope_forest.svg', forestPlotSvg(current.svgData), 'image/svg+xml;charset=utf-8');
+    toast('포레스트 플롯 SVG를 내려받았습니다');
+  }
+
+  function downloadForestPng(scale = 2) {
+    const current = currentForest();
+    if (!current || !current.svgData) { toast('포레스트 플롯을 그릴 피험자별 기울기가 없습니다'); return; }
+    const data = current.svgData;
+    const baseWidth = 760;
+    const rowHeight = 26;
+    const margin = { top: 42, right: 96, bottom: 46, left: 96 };
+    const baseHeight = margin.top + margin.bottom + rowHeight * data.items.length;
+    const canvas = document.createElement('canvas');
+    if (!canvas.getContext || !canvas.toDataURL) { toast('이 브라우저에서는 PNG로 저장할 수 없습니다'); return; }
+    canvas.width = baseWidth * scale;
+    canvas.height = baseHeight * scale;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, baseWidth, baseHeight);
+    const plotWidth = baseWidth - margin.left - margin.right;
+    const px = (value) => margin.left + ((value - data.xMin) / (data.xMax - data.xMin)) * plotWidth;
+    const py = (index) => margin.top + rowHeight * index + rowHeight / 2;
+    ctx.font = '13px system-ui, sans-serif';
+    ctx.fillStyle = '#1b1a17';
+    ctx.textAlign = 'left';
+    ctx.fillText('피험자별 기울기와 95% 신뢰구간', margin.left, 18);
+    const summary = data.summary || {};
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.fillStyle = '#6b6a66';
+    ctx.fillText(`${summary.n_subjects || data.items.length}명 · 중앙값 ${fmt(summary.median_slope, 2)}`, margin.left, 33);
+    if (data.fixed) {
+      ctx.fillStyle = 'rgba(176,106,59,0.12)';
+      ctx.fillRect(px(data.fixed.ciLow), margin.top - 6, Math.max(px(data.fixed.ciHigh) - px(data.fixed.ciLow), 0.6), baseHeight - margin.top - margin.bottom + 12);
+      ctx.strokeStyle = '#b06a3b';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px(data.fixed.beta), margin.top - 6);
+      ctx.lineTo(px(data.fixed.beta), baseHeight - margin.bottom + 6);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#8a8880';
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath();
+    ctx.moveTo(px(0), margin.top - 6);
+    ctx.lineTo(px(0), baseHeight - margin.bottom + 6);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    niceTicks(data.xMin, data.xMax).forEach((tick) => {
+      ctx.strokeStyle = '#eeece5';
+      ctx.beginPath();
+      ctx.moveTo(px(tick), margin.top - 6);
+      ctx.lineTo(px(tick), baseHeight - margin.bottom + 6);
+      ctx.stroke();
+      ctx.fillStyle = '#3d3b36';
+      ctx.font = '10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(tick), px(tick), baseHeight - margin.bottom + 20);
+    });
+    data.items.forEach((item, index) => {
+      const cy = py(index);
+      ctx.fillStyle = '#1b1a17';
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(`${item.id}${item.n ? ` (n=${item.n})` : ''}`, margin.left - 10, cy + 4);
+      if (item.low !== null && item.high !== null) {
+        ctx.strokeStyle = '#5c6b5a';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(px(item.low), cy);
+        ctx.lineTo(px(item.high), cy);
+        ctx.moveTo(px(item.low), cy - 4);
+        ctx.lineTo(px(item.low), cy + 4);
+        ctx.moveTo(px(item.high), cy - 4);
+        ctx.lineTo(px(item.high), cy + 4);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.fillStyle = '#1b1a17';
+      ctx.arc(px(item.slope), cy, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    downloadUrl(`heartmetric_slope_forest_${scale}x.png`, canvas.toDataURL('image/png'));
+    toast(`포레스트 플롯 PNG(${scale}×)를 내려받았습니다`);
   }
 
   /* ------------------------------------------------------------- RRI panel */
@@ -4036,6 +4622,24 @@
       n_subjects: block.n_subjects,
       primary: block.primary,
       models: [],
+      random_slope: (block.random_slope || []).map((item) => ({
+        outcome: item.outcome,
+        predictor: item.predictor,
+        available: item.available,
+        reason: item.reason,
+        n_obs: item.n_obs,
+        n_subjects: item.n_subjects,
+        random_intercept: item.random_intercept,
+        random_slope: item.random_slope,
+        lrt: item.lrt,
+        aic: item.aic,
+        bic: item.bic,
+        preferred: item.preferred,
+        covariance: item.covariance,
+        notes: item.notes,
+      })),
+      random_slope_skipped: block.random_slope_skipped || [],
+      n_slope_preferred: block.n_slope_preferred,
       skipped: block.skipped || {},
       notes: block.notes || [],
     };
@@ -4095,6 +4699,10 @@
           primary: mixedBlock.primary,
           n_models: mixedBlock.models.length,
           method: mixedBlock.method,
+          random_slope: {
+            n_tested: mixedBlock.random_slope.length,
+            n_preferred: mixedBlock.n_slope_preferred,
+          },
         },
         timeline_gap_map: state.gapMap ? state.gapMap.summary : undefined,
         rri: state.rri ? { ...state.rri, rows: undefined } : undefined,
@@ -4249,7 +4857,7 @@
     if (!state.rows.length) return;
     const bundle = buildBundle();
     download(`heartmetric_bundle_${fmtDate(new Date())}.json`, JSON.stringify(bundle, null, 2), 'application/json');
-    toast('분석 번들(JSON, schema 0.5.0 · RRI 집계 · 혼합효과모형 · 갭 맵 · BH-FDR)을 내려받았습니다');
+    toast('분석 번들(JSON, schema 0.6.0 · RRI 집계 · 혼합효과모형 · 랜덤 기울기 비교 · 갭 맵 · BH-FDR)을 내려받았습니다');
   }
 
   function mdCell(value, digits = 2) {
@@ -4404,10 +5012,11 @@
         lines.push('');
         lines.push(`피험자 ${itemSummary.n_subjects}명 · 기울기 중앙값 ${mdCell(itemSummary.median_slope, 3)} · 범위 ${mdCell(itemSummary.min_slope, 3)} … ${mdCell(itemSummary.max_slope, 3)} · high ${itemSummary.n_high} / low ${itemSummary.n_low}`);
         lines.push('');
-        lines.push('| 피험자 | n | 기울기 | r | 평균 결과 | 민감도 |');
-        lines.push('| --- | --- | --- | --- | --- | --- |');
+        lines.push('| 피험자 | n | 기울기 | SE | 95% CI | p | r | 평균 결과 | 민감도 |');
+        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
         itemBlock.subjects.forEach((subject) => {
-          lines.push(`| ${subject.subject_id} | ${subject.n} | ${mdCell(subject.slope, 3)} | ${mdCell(subject.r, 3)} | ${mdCell(subject.mean_outcome, 2)} | ${subject.sensitivity} |`);
+          const ci = subject.slope_ci_low == null ? '—' : `${mdCell(subject.slope_ci_low, 3)} … ${mdCell(subject.slope_ci_high, 3)}`;
+          lines.push(`| ${subject.subject_id} | ${subject.n} | ${mdCell(subject.slope, 3)} | ${mdCell(subject.slope_se, 3)} | ${ci} | ${subject.slope_p == null ? '—' : Number(subject.slope_p).toPrecision(4)} | ${mdCell(subject.r, 3)} | ${mdCell(subject.mean_outcome, 2)} | ${subject.sensitivity} |`);
         });
         lines.push('');
       });
@@ -4424,6 +5033,27 @@
         });
         lines.push('');
         lines.push(`각 값은 그 사람의 평균·SD로 표준화했고(z), Δ는 **${within.baseline}** 조건의 그 사람 평균 대비입니다. 1회만 측정된 사람은 z가 없습니다.`);
+        lines.push('');
+      }
+      const comparisons = mixedBlock.random_slope || [];
+      if (comparisons.length) {
+        lines.push('### 6.3 랜덤 기울기 모형 비교 — 개인차가 통계적으로 설명되는가');
+        lines.push('');
+        lines.push('랜덤 절편 모형과 랜덤 기울기 모형 `outcome ~ predictor + (1 + predictor | subject_id)`을 같은 행에 적합했습니다. 2Δℓ은 REML 우도비이고 p는 경계 검정(½χ²₁ + ½χ²₂) 값입니다(Self & Liang 1987; Stram & Lee 1994).');
+        lines.push('');
+        lines.push('| 결과 | 예측변수 | β 절편모형 | β 기울기모형 | AIC (RI → RS) | ΔAIC | 2Δℓ | p (경계) | p (χ²₂) | 기울기 분산 | 상관 | 선호 모형 |');
+        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+        comparisons.forEach((item) => {
+          if (!item.available) {
+            lines.push(`| ${item.outcome} | ${item.predictor} | — | — | — | — | — | — | — | — | — | 미적합 (${item.reason}) |`);
+            return;
+          }
+          const riTerm = (item.random_intercept.terms || [])[1] || {};
+          const rsTerm = (item.random_slope.terms || [])[1] || {};
+          lines.push(`| ${item.outcome} | ${item.predictor} | ${mdCell(riTerm.beta, 3)} | ${mdCell(rsTerm.beta, 3)} | ${mdCell(item.aic.random_intercept, 2)} → ${mdCell(item.aic.random_slope, 2)} | ${mdCell(item.aic.delta, 2)} | ${mdCell(item.lrt.statistic, 2)} | ${item.lrt.p_value == null ? '—' : Number(item.lrt.p_value).toPrecision(4)} | ${item.lrt.p_value_naive_df2 == null ? '—' : Number(item.lrt.p_value_naive_df2).toPrecision(4)} | ${mdCell(item.covariance.var_slope, 3)} | ${mdCell(item.covariance.corr_intercept_slope, 2)} | ${item.preferred} |`);
+        });
+        lines.push('');
+        lines.push('특이점(기울기 분산 0 또는 |상관| ≈ 1)이 보고된 모형은 랜덤 기울기를 채택하지 않고 랜덤 절편 모형을 답으로 유지합니다. 웹 워크벤치는 모수 부트스트랩을 계산하지 않으며, 소표본 구간은 Python 엔진(`--bootstrap`)에서 확인하세요.');
         lines.push('');
       }
     } else {
@@ -4498,6 +5128,10 @@
     $('exportCsv').addEventListener('click', exportCsv);
     $('exportJson').addEventListener('click', exportJson);
     $('exportMd').addEventListener('click', exportMd);
+    const forestSvgButton = $('downloadForestSvg');
+    if (forestSvgButton) forestSvgButton.addEventListener('click', downloadForestSvg);
+    const forestPngButton = $('downloadForestPng');
+    if (forestPngButton) forestPngButton.addEventListener('click', () => downloadForestPng(2));
 
     $('groupA').addEventListener('change', (event) => { state.groupA = event.target.value; renderCompare(); });
     $('groupB').addEventListener('change', (event) => { state.groupB = event.target.value; renderCompare(); });
@@ -4556,7 +5190,14 @@
     compareTable,
     mixedEffects,
     fitMixedModel,
+    fitRandomSlope,
+    compareRandomSlope,
+    chi2Sf,
     subjectSlopes,
+    forestPlotData,
+    forestPlotSvg,
+    downloadForestSvg,
+    downloadForestPng,
     withinSubject,
     addWithinSubjectZ,
     benjaminiHochberg,

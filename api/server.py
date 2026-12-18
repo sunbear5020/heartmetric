@@ -72,10 +72,25 @@ async def health() -> Dict[str, Any]:
             "nakagawa_r2",
             "within_subject_z",
             "subject_slopes",
+            "subject_slope_ci",
+            "lmm_random_slope",
+            "lmm_lrt_aic_bic",
+            "parametric_bootstrap_ci",
+            "figure_export",
             "rri_hrv",
             "excel_input",
             "pnn50",
         ],
+        "models": {
+            "mixed": "random-intercept (1 | subject_id) and random-slope (1 + predictor | subject_id) by REML",
+            "comparison": "AIC · BIC · REML likelihood-ratio test (½χ²₁ + ½χ²₂ boundary mixture)",
+            "bootstrap": "parametric bootstrap, seed 5020, percentile CI · Monte-Carlo p",
+        },
+        "figures": {
+            "available": __import__("heartmetric_core.figures", fromlist=["x"]).figure_backend_available(),
+            "formats": ["svg", "png"],
+            "dpi": 600,
+        },
     }
 
 

@@ -97,16 +97,33 @@ choices that are ours, not theirs, are listed here:
 - `pnn50` depends on a fixed 50 ms threshold and is sensitive to any artifact
   that survives; read it beside `artifact_pct`, not alone.
 
-## 5. Mixed-model boundary (v0.4)
+## 5. Mixed-model boundary (v0.4 → v0.6)
 
 `mixed.mixed_effects` fits a **random-intercept** model: one stable offset per
-subject, no random slope. It accounts for repeated measures by the same person
+subject. It accounts for repeated measures by the same person
 (pseudoreplication) and reports the ICC and Nakagawa & Schielzeth R².
+`mixed.fit_random_slope` (v0.6) adds the **random-slope** model
+`outcome ~ predictor + (1 + predictor | subject_id)` with a 2×2 unstructured
+covariance, for continuous exposures only.
 
-- p-values are **Wald z** computed from the GLS covariance conditional on the
-  estimated variance components (the convention of `statsmodels` MixedLM). They
-  are anti-conservative when the number of subjects is small; a parametric
-  bootstrap is the honest small-sample alternative and is **not** implemented.
+- p-values of the fixed effects are **Wald z** computed from the GLS covariance
+  conditional on the estimated variance components (the convention of
+  `statsmodels` MixedLM). They are anti-conservative when the number of subjects
+  is small. `mixed.parametric_bootstrap` (v0.6, off unless asked for) simulates
+  from the fitted model and refits it B times — its percentile interval and
+  Monte-Carlo p are reported **beside** the Wald z, never instead of it.
+- The random-slope covariance needs at least three subjects with repeated
+  exposure values. When the slope variance is not identifiable the estimate
+  lands on the boundary (slope variance → 0, |intercept–slope correlation| → 1);
+  the fit is reported as `singular` and the random-intercept model stands. A
+  `singular` flag is not a warning about the data being wrong — it is the honest
+  statement that this design cannot support the extra parameters.
+- The likelihood-ratio test between the two models is a **boundary test**: under
+  the null the slope variance sits on the edge of the parameter space, so 2Δℓ is
+  compared with ½χ²₁ + ½χ²₂ (Self & Liang 1987; Stram & Lee 1994) and the naive
+  χ²₂ p is printed beside it. AIC/BIC are computed from the REML likelihood of
+  the two models (identical fixed effects); the two extra covariance parameters
+  are counted (k = 4 vs 2).
 - A condition effect that differs between people, a carry-over between two
   conditions of a crossover, or a time trend is not modelled. The condition
   coefficient is a within-subject contrast under those assumptions, not a causal
@@ -115,7 +132,13 @@ subject, no random slope. It accounts for repeated measures by the same person
   the random effect is not identifiable. The fit returns `available: false` with
   the reason; it never reports a variance component it could not estimate.
 - Per-subject slopes (`subject_slopes`) are exploratory: one person's line, with
-  a median split that is a descriptive cut, not a clinical sensitive group.
+  a median split that is a descriptive cut, not a clinical sensitive group. Since
+  v0.6 each slope carries its own t(n−2) 95 % CI — a person with four readings
+  gets a wide interval, and a wide interval is not a failed measurement.
+- Figures (`heartmetric_core/figures.py`, optional matplotlib extra) draw the
+  table's values; they are not a second estimate. The band in the forest plot is
+  the mixed model's fixed effect — the average person — not a prediction
+  interval for an individual.
 
 ## 6. Not a medical device
 
@@ -136,7 +159,7 @@ approval and a de-identification plan before HEARTMETRIC is pointed at it.
 ## 8. Citation
 
     FEI · HEL Lab, Gyeongsang National University. (2026).
-    HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.5.0) [Software].
+    HEARTMETRIC: Environmental Cardiovascular Response Platform (v0.6.0) [Software].
     https://github.com/sunbear5020/heartmetric
 
 Contact: bkim5020@gnu.ac.kr

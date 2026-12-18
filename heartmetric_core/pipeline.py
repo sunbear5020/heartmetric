@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -14,7 +14,7 @@ from .schema import CONDITION, SUBJECT, TIMESTAMP
 
 #: Version of the exported bundle format (independent of the package version so a
 #: reader can tell a schema change from a feature addition).
-SCHEMA_VERSION = "0.5.0"
+SCHEMA_VERSION = "0.6.0"
 
 #: Metrics compared between conditions. They are tested as one family, so the
 #: exported table carries BH-FDR q-values and Holm-adjusted p beside the raw p.
@@ -52,12 +52,21 @@ def analyze(
     gap_hours: float = cleaner.DEFAULT_GAP_HOURS,
     metadata: Optional[Dict[str, Any]] = None,
     alignment: Optional[Dict[str, Any]] = None,
+    bootstrap: int = 0,
+    bootstrap_model: str = "random_intercept",
+    bootstrap_seed: int = 5020,
 ) -> Dict[str, Any]:
     """Clean a standard table and compute every metric HEARTMETRIC reports.
 
     ``paired_by`` is passed to :func:`heartmetric_core.stats.compare_table`:
     ``"auto"`` pairs by subject when a usable ``subject_id`` exists, otherwise
     pairs observations in time order and records that choice in the output.
+
+    ``bootstrap`` > 0 turns on the parametric bootstrap for the primary mixed
+    model's main fixed effect (the condition contrast, or the first continuous
+    exposure when there is no condition column). It is off by default because
+    it costs ``B`` refits; when it runs, its interval and Monte Carlo p-value
+    sit beside the Wald z rather than replacing it.
     """
     report = cleaner.clean(frame, gap_hours=gap_hours)
     cleaned = metrics.add_derived(report.frame)
@@ -112,6 +121,28 @@ def analyze(
     subject_count = (
         int(cleaned[SUBJECT].dropna().nunique()) if SUBJECT in cleaned.columns else 0
     )
+    bootstrap_block: List[Dict[str, Any]] = []
+    if bootstrap and subject_count >= 3 and mixed_block.get("available"):
+        primary_model = None
+        for model in mixed_block.get("models") or []:
+            if f"{model['outcome']} ~ {model['predictor']}" == mixed_block.get("primary"):
+                primary_model = model
+                break
+        if primary_model is None and mixed_block.get("models"):
+            primary_model = mixed_block["models"][0]
+        if primary_model is not None:
+            bootstrap_block.append(
+                mixed.parametric_bootstrap(
+                    cleaned,
+                    primary_model["outcome"],
+                    primary_model["predictor"],
+                    subject_column=subject_column,
+                    model=bootstrap_model,
+                    n_boot=int(bootstrap),
+                    seed=int(bootstrap_seed),
+                    reference=primary_model.get("reference"),
+                )
+            )
     comparison_payload = comparison.to_dict(orient="records")
     multiple_comparison = comparison.attrs.get("multiple_comparison") or stats.multiple_comparison_summary(
         [row.get("p_value") for row in comparison_payload]
@@ -142,6 +173,16 @@ def analyze(
                 "n_models": len(mixed_block.get("models") or []),
                 "icc": (mixed_block.get("models") or [{}])[0].get("icc"),
                 "method": mixed_block.get("method"),
+                "random_slope": {
+                    "n_tested": len(mixed_block.get("random_slope") or []),
+                    "n_preferred": mixed_block.get("n_slope_preferred"),
+                },
+                "bootstrap": {
+                    "requested": int(bootstrap or 0),
+                    "computed": len([item for item in bootstrap_block if item.get("available")]),
+                    "seed": int(bootstrap_seed),
+                    "model": bootstrap_model,
+                },
             },
             "alignment": alignment,
             "disclaimer": "Research summary of the submitted series. Not a medical diagnosis; "
@@ -157,6 +198,7 @@ def analyze(
         "correlations": correlations.to_dict(orient="records"),
         "mixed_effects": mixed_block,
         "subject_slopes": slope_blocks,
+        "bootstrap": bootstrap_block,
         "within_subject": within_subject,
         "series": series,
         "methodology": provenance.methodology(),
