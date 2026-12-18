@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HEARTMETRIC v0.5 — Watch-centred Environmental Cardiovascular Response Platform · FEI · HEL Lab</title>
-<meta name="description" content="HEARTMETRIC v0.5는 Apple Watch·Galaxy Watch의 박동 간격(RRI) 원시 데이터와 엑셀(.xlsx/.xls) 파일을 브라우저에서 직접 읽어 5분 epoch별 RMSSD·SDNN·pNN50·평균 심박을 계산하고, 커프 혈압(Apple Health·CSV·Excel)과 환경 노출(기온·PM2.5·녹지)을 시간 허용 오차나 야간→아침 프리셋으로 결합합니다. 반복 측정은 랜덤 절편 혼합효과모형(REML)·ICC·Nakagawa R²로 분석합니다. 100% 브라우저 실행, MIT License, FEI · HEL Lab.">
+<title>HEARTMETRIC v0.6 — Watch-centred Environmental Cardiovascular Response Platform · FEI · HEL Lab</title>
+<meta name="description" content="HEARTMETRIC v0.6은 Apple Watch·Galaxy Watch의 박동 간격(RRI) 원시 데이터와 엑셀(.xlsx/.xls) 파일을 브라우저에서 직접 읽어 5분 epoch별 RMSSD·SDNN·pNN50·평균 심박을 계산하고, 커프 혈압(Apple Health·CSV·Excel)과 환경 노출(기온·PM2.5·녹지)을 시간 허용 오차나 야간→아침 프리셋으로 결합합니다. 반복 측정은 랜덤 절편·랜덤 기울기 혼합효과모형(REML)으로 적합해 AIC·BIC·가능도비로 비교하고, 피험자별 기울기를 각자의 95% 신뢰구간과 함께 보고합니다(ICC·Nakagawa R²·포레스트 플롯 SVG/PNG). 100% 브라우저 실행, MIT License, FEI · HEL Lab.">
 <meta name="keywords" content="HEARTMETRIC, RRI, RR 간격, IBI, HRV, 심박변이도, pNN50, RMSSD, SDNN, Apple Watch, Galaxy Watch, Polar H10, 엑셀, xlsx, 혈압, 산림치유, 도시숲, 환경노출, 오픈소스, 경상국립대학교, FEI HEL">
 <meta name="theme-color" content="#FAF9F5">
 <meta property="og:type" content="website">
-<meta property="og:title" content="HEARTMETRIC v0.5 — Watch-centred: R-R intervals in, HRV out">
+<meta property="og:title" content="HEARTMETRIC v0.6 — Watch-centred: R-R intervals in, HRV out">
 <meta property="og:description" content="Apple Watch and Galaxy Watch beat-to-beat R-R intervals (xlsx/xls/csv) become per-epoch RMSSD · SDNN · pNN50 · mean HR in the browser, then join cuff blood pressure and environmental exposure by time tolerance, with a random-intercept mixed model, ICC and Nakagawa R². Clean-room MIT research workbench, 100% in-browser.">
 <meta property="og:url" content="https://sunbear5020.github.io/heartmetric/">
 <meta property="og:site_name" content="HEARTMETRIC · FEI · HEL Lab">
@@ -73,7 +73,7 @@
   <!-- hero ------------------------------------------------------------- -->
   <section class="hero">
     <div class="wrap">
-      <div class="eyebrow">Clean-room · watch-first · open source · v0.5</div>
+      <div class="eyebrow">Clean-room · watch-first · open source · v0.6</div>
       <h1>심박과 숲을,<br><em>하나의 표</em>로.</h1>
       <p class="lead">
         <b>Apple Watch · Galaxy Watch</b>가 남긴 <b>박동 간격(RRI)</b>과 워치·체스트 스트랩의
@@ -87,7 +87,7 @@
         <span class="badge plain">RRI 엑셀 · 워치 비트-투-비트</span>
         <span class="badge plain">5분 epoch · RMSSD · SDNN · pNN50</span>
         <span class="badge plain">대응표본 · d_z · 순열검정</span>
-        <span class="badge plain">랜덤 절편 LMM · ICC · R²</span>
+        <span class="badge plain">랜덤 절편·기울기 LMM · 95% CI</span>
         <span class="badge plain">클린룸 MIT 라이선스</span>
       </div>
       <div class="boundary">
@@ -492,7 +492,7 @@ exporter.to_markdown(bundle, <span class="s">"report.md"</span>)</code></pre>
   -i watch_rri.xlsx -i bp.csv -i env.csv \
   --merge --tolerance-minutes 30 \
   -o report.md</code></pre>
-            <p class="muted"><b id="testCount">171</b>개 pytest · 웹/Python 수치 교차검증 · Excel은 openpyxl/xlrd, 브라우저는 SheetJS 로컬 벤더 · 혼합효과모형·통계 자체 구현</p>
+            <p class="muted"><b id="testCount">195</b>개 pytest · 웹/Python 수치 교차검증 · Excel은 openpyxl/xlrd, 브라우저는 SheetJS 로컬 벤더 · 혼합효과모형·통계 자체 구현</p>
             <p class="muted">합성 데모는 화면에서 자체 시드로 생성되므로 Python 데모와 소수점 단위에서 조금 다를 수 있습니다. 같은 파일·같은 허용 오차를 넣으면 두 경로의 계산 정의는 동일합니다.</p>
             <a class="link-btn" href="https://github.com/sunbear5020/heartmetric" target="_blank" rel="noopener">저장소 보기 ↗</a>
           </div>
